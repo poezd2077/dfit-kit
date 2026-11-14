@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "IndicatorItem": {
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "masked_value": {
+          "title": "Masked Value",
+          "type": "string"
+        },
+        "hash_id": {
+          "title": "Hash Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "masked_value",
+        "hash_id"
+      ],
+      "title": "IndicatorItem",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "case_id": {
+      "title": "Case Id",
+      "type": "string"
+    },
+    "indicators": {
+      "items": {
+        "$ref": "#/$defs/IndicatorItem"
+      },
+      "title": "Indicators",
+      "type": "array"
+    }
+  },
+  "required": [
+    "case_id",
+    "indicators"
+  ],
+  "title": "IndicatorReport",
+  "type": "object"
+}

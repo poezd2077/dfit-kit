@@ -1,0 +1,64 @@
+{
+  "$defs": {
+    "SharedIndicator": {
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "masked_value": {
+          "title": "Masked Value",
+          "type": "string"
+        },
+        "hash_id": {
+          "title": "Hash Id",
+          "type": "string"
+        },
+        "linked_case_count": {
+          "title": "Linked Case Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "masked_value",
+        "hash_id",
+        "linked_case_count"
+      ],
+      "title": "SharedIndicator",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "target_case": {
+      "title": "Target Case",
+      "type": "string"
+    },
+    "is_serial": {
+      "title": "Is Serial",
+      "type": "boolean"
+    },
+    "linked_cases": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Linked Cases",
+      "type": "array"
+    },
+    "shared_indicators": {
+      "items": {
+        "$ref": "#/$defs/SharedIndicator"
+      },
+      "title": "Shared Indicators",
+      "type": "array"
+    }
+  },
+  "required": [
+    "target_case",
+    "is_serial",
+    "linked_cases",
+    "shared_indicators"
+  ],
+  "title": "ClusterReport",
+  "type": "object"
+}

@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: dfit-kit
+Version: 0.1.0
+Summary: Digital Fraud Investigation Toolkit
+Requires-Python: >=3.11
+Requires-Dist: typer>=0.12.0
+Requires-Dist: rich>=13.7.0
+Requires-Dist: pydantic>=2.8.0
+Requires-Dist: networkx>=3.3
+Requires-Dist: jinja2>=3.1.4
+Requires-Dist: fpdf2>=2.7.9
+Requires-Dist: Pillow>=10.4.0
