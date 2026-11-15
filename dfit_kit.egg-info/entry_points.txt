@@ -1,5 +1,0 @@
-[console_scripts]
-evault = evault.cli:app
-fgraph = fgraph.cli:app
-ioc-xtract = ioc_xtract.cli:app
-scamlaw = scamlaw.cli:app
