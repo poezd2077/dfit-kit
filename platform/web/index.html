@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TIP — Threat Intelligence Platform</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top" hidden>
+  <a class="brand" href="#/"><span class="mark">◆</span>TIP</a>
+  <div class="search">
+    <span class="search-ico" aria-hidden="true">⌕</span>
+    <input id="q" type="search" placeholder="Поиск: номер, домен, почта, инцидент…" autocomplete="off" aria-label="Поиск по платформе" aria-controls="results">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <nav id="nav" aria-label="Разделы"></nav>
+  <div class="who"><span id="who"></span><button id="logout" class="ghost">Выйти</button></div>
+</header>
+<main id="app"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="graph.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

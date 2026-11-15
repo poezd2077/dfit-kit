@@ -1,0 +1,11 @@
+[package]
+name = "tip-service-kit"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tower-http = { version = "0.6", features = ["limit", "timeout"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

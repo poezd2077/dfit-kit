@@ -1,0 +1,440 @@
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+fn app() -> Router {
+    let conn = Connection::open_in_memory().unwrap();
+    tip_core::init_db(&conn).unwrap();
+    tip_core::build_app(tip_core::AppState::new(conn, "test-token".into()), "web")
+}
+
+async fn call(app: &Router, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(path);
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())).unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn signup(app: &Router, name: &str) -> String {
+    let creds = json!({ "username": name, "password": "test-password-1" });
+    let reg = json!({ "username": name, "email": format!("{name}@tip.test"), "password": "test-password-1" });
+    let (s, _) = call(app, "POST", "/api/v1/auth/register", None, Some(reg)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, v) = call(app, "POST", "/api/v1/auth/login", None, Some(creds)).await;
+    assert_eq!(s, StatusCode::OK);
+    v["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn first_user_is_admin_then_plain_user() {
+    let app = app();
+    let admin = signup(&app, "admin").await;
+    let analyst = signup(&app, "analyst").await;
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&admin), None).await;
+    assert_eq!(v["user"]["role"], "admin");
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&analyst), None).await;
+    assert_eq!(v["user"]["role"], "user");
+
+    let (s, v) = call(&app, "GET", "/api/v1/audit", Some(&analyst), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["error"]["code"], "forbidden");
+    let (s, _) = call(&app, "GET", "/api/v1/audit", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_is_required_and_errors_are_uniform() {
+    let app = app();
+    let (s, v) = call(&app, "GET", "/api/v1/incidents", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(v["success"], false);
+    assert_eq!(v["error"]["code"], "unauthorized");
+
+    let (s, v) = call(&app, "GET", "/api/v1/nope", None, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(v["error"]["code"], "not_found");
+
+    signup(&app, "user1").await;
+    let dup = json!({ "username": "user1", "email": "other@tip.test", "password": "test-password-1" });
+    let (s, _) = call(&app, "POST", "/api/v1/auth/register", None, Some(dup)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let bad = json!({ "username": "user1", "password": "wrong-password" });
+    let (s, _) = call(&app, "POST", "/api/v1/auth/login", None, Some(bad)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn incidents_sharing_an_indicator_are_linked() {
+    let app = app();
+    let t = signup(&app, "admin").await;
+    let a = json!({ "title": "Звонок из «банка»", "indicators": [
+        { "type": "phone", "value": "8 777 123 45 67" },
+        { "type": "domain", "value": "https://www.example.kz/pay" } ] });
+    let (s, v) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(a)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let first = v["incident_id"].as_i64().unwrap();
+
+    let b = json!({ "title": "Фишинговая ссылка", "indicators": [
+        { "type": "phone", "value": "+7 (777) 123-45-67" } ] });
+    let (_, v) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(b)).await;
+    let second = v["incident_id"].as_i64().unwrap();
+
+    let (s, v) = call(&app, "GET", &format!("/api/v1/incidents/{second}"), Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["matches"][0]["incident_id"], first);
+    assert_eq!(v["matches"][0]["shared"][0]["value"], "+77771234567");
+
+    let (_, v) = call(&app, "GET", "/api/v1/incidents", Some(&t), None).await;
+    assert_eq!(v["incidents"].as_array().unwrap().len(), 2);
+    assert_eq!(v["incidents"][0]["match_count"], 1);
+
+    let bad = json!({ "title": "x", "indicators": [{ "type": "phone", "value": "12" }] });
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(bad)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents", Some(&t), None).await;
+    assert_eq!(v["incidents"].as_array().unwrap().len(), 2, "неудачное создание не должно оставлять инцидент");
+
+    let (s, _) = call(&app, "PATCH", &format!("/api/v1/incidents/{first}"), Some(&t), Some(json!({"status":"closed"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "GET", "/api/v1/incidents/999", Some(&t), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn logout_kills_the_session() {
+    let app = app();
+    let t = signup(&app, "admin").await;
+    let (s, _) = call(&app, "POST", "/api/v1/auth/logout", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&t), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// Заглушка Search Service на случайном порту: всегда отвечает одной связью.
+async fn fake_search_service() -> String {
+    let reply = json!({ "success": true, "incident_id": 2, "matches": [
+        { "incident_id": 1, "confidence": 0.8,
+          "shared": [{ "type": "domain", "value": "examp1e.kz", "matched": "example.kz", "reason": "similar_domain" }] } ] });
+    let stub = Router::new().route(
+        "/api/v1/search/matches",
+        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+            assert_eq!(headers["x-service-token"], "test-token", "ядро должно слать токен");
+            axum::Json(reply)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    url
+}
+
+async fn register_service(app: &Router, token: &str, url: &str) -> StatusCode {
+    let body = json!({ "name": "search-service", "url": url, "api_version": "v1" });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/internal/services/register")
+        .header("content-type", "application/json")
+        .header("x-service-token", token)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn core_uses_search_service_and_falls_back_without_it() {
+    let app = app();
+    let t = signup(&app, "admin").await;
+    for (title, domain) in [("Первый", "examp1e.kz"), ("Второй", "example.kz")] {
+        let body = json!({ "title": title, "indicators": [{ "type": "domain", "value": domain }] });
+        let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+
+    // Сервиса нет: ядро ищет само и похожий домен не видит.
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&t), None).await;
+    assert_eq!(v["matches_source"], "core");
+    assert_eq!(v["matches"].as_array().unwrap().len(), 0);
+
+    // Чужой токен не пускают в реестр.
+    let url = fake_search_service().await;
+    assert_eq!(register_service(&app, "wrong", &url).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(register_service(&app, "test-token", &url).await, StatusCode::OK);
+
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&t), None).await;
+    assert_eq!(v["matches_source"], "search-service");
+    assert_eq!(v["matches"][0]["incident_id"], 1);
+    assert_eq!(v["matches"][0]["title"], "Первый");
+    assert_eq!(v["matches"][0]["confidence"], 0.8);
+    assert_eq!(v["matches"][0]["shared"][0]["reason"], "similar_domain");
+
+    // Сервис зарегистрирован, но по адресу никого нет: ядро снова ищет само.
+    assert_eq!(register_service(&app, "test-token", "http://127.0.0.1:9").await, StatusCode::OK);
+    let (s, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["matches_source"], "core");
+}
+
+#[tokio::test]
+async fn dashboard_search_indicator_page_and_graph() {
+    let app = app();
+    let t = signup(&app, "admin").await;
+    for (title, inds) in [
+        ("Звонок из банка", json!([{ "type": "phone", "value": "8 777 123 45 67" }, { "type": "domain", "value": "example.kz" }])),
+        ("СМС с оплатой", json!([{ "type": "phone", "value": "+77771234567" }])),
+        ("Отдельный случай", json!([{ "type": "email", "value": "Fraud@Mail.kz" }])),
+    ] {
+        let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(json!({ "title": title, "indicators": inds }))).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+
+    let (_, v) = call(&app, "GET", "/api/v1/stats", Some(&t), None).await;
+    assert_eq!((v["incidents"].as_i64(), v["indicators"].as_i64(), v["links"].as_i64()), (Some(3), Some(3), Some(1)));
+
+    // Поиск: кириллица без учёта регистра, телефон в любом формате, номер инцидента.
+    let (_, v) = call(&app, "GET", "/api/v1/search?q=%D0%B7%D0%B2%D0%BE%D0%BD%D0%BE%D0%BA", Some(&t), None).await;
+    assert_eq!(v["incidents"][0]["id"], 1);
+    let (_, v) = call(&app, "GET", "/api/v1/search?q=777%20123", Some(&t), None).await;
+    assert_eq!(v["indicators"][0]["value"], "+77771234567");
+    assert_eq!(v["indicators"][0]["incidents"], 2);
+    let (_, v) = call(&app, "GET", "/api/v1/search?q=%233", Some(&t), None).await;
+    assert_eq!(v["incidents"][0]["title"], "Отдельный случай");
+
+    let (s, v) = call(&app, "GET", "/api/v1/indicator?type=phone&value=%2B77771234567", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["incidents"].as_array().unwrap().len(), 2);
+    assert_eq!(v["related"][0]["value"], "example.kz");
+    let (s, _) = call(&app, "GET", "/api/v1/indicator?type=phone&value=nope", Some(&t), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (_, v) = call(&app, "GET", "/api/v1/graph", Some(&t), None).await;
+    assert_eq!(v["nodes"].as_array().unwrap().len(), 6);
+    assert_eq!(v["edges"].as_array().unwrap().len(), 4);
+    let phone = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "x:phone:+77771234567").unwrap();
+    assert_eq!(phone["degree"], 2);
+
+    let (s, _) = call(&app, "GET", "/api/v1/graph", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// Админ, следователь и обычный пользователь в одной базе.
+async fn three_roles(app: &Router) -> (String, String, String) {
+    let admin = signup(app, "admin").await;
+    let inv = signup(app, "sledovatel").await;
+    let citizen = signup(app, "citizen").await;
+    let (s, _) = call(app, "PATCH", "/api/v1/users/2", Some(&admin), Some(json!({ "role": "investigator" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    (admin, inv, citizen)
+}
+
+#[tokio::test]
+async fn plain_user_can_only_view_and_submit_requests() {
+    let app = app();
+    let (admin, _inv, citizen) = three_roles(&app).await;
+    let inc = json!({ "title": "Инцидент", "indicators": [{ "type": "phone", "value": "+77001112233" }] });
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&admin), Some(inc.clone())).await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    // Смотреть можно.
+    for path in ["/api/v1/incidents", "/api/v1/incidents/1", "/api/v1/graph", "/api/v1/stats", "/api/v1/search?q=7700"] {
+        let (s, _) = call(&app, "GET", path, Some(&citizen), None).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+    }
+    // Менять нельзя.
+    let denied = [
+        ("POST", "/api/v1/incidents", Some(inc)),
+        ("PATCH", "/api/v1/incidents/1", Some(json!({ "status": "closed" }))),
+        ("POST", "/api/v1/incidents/1/indicators", Some(json!({ "type": "phone", "value": "+77009998877" }))),
+        ("DELETE", "/api/v1/incidents/1/indicators/1", None),
+        ("DELETE", "/api/v1/incidents/1", None),
+        ("GET", "/api/v1/services", None),
+        ("GET", "/api/v1/users", None),
+        ("GET", "/api/v1/audit", None),
+        ("PATCH", "/api/v1/users/3", Some(json!({ "role": "admin" }))),
+    ];
+    for (method, path, body) in denied {
+        let (s, v) = call(&app, method, path, Some(&citizen), body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(v["error"]["code"], "forbidden");
+    }
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    assert_eq!(v["incident"]["status"], "open");
+
+    // Заявку подать можно, чужие заявки не видны, принять свою нельзя.
+    let req = json!({ "title": "Мне звонили", "description": "Просили код", "indicators": [{ "type": "phone", "value": "8 700 111 22 33" }] });
+    let (s, v) = call(&app, "POST", "/api/v1/requests", Some(&citizen), Some(req)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v["request_id"], 1);
+    let (s, _) = call(&app, "POST", "/api/v1/requests", Some(&admin), Some(json!({ "title": "Заявка админа" }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, v) = call(&app, "GET", "/api/v1/requests", Some(&citizen), None).await;
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(v["requests"][0]["indicators"][0]["value"], "+77001112233");
+    let (s, _) = call(&app, "POST", "/api/v1/requests/1/accept", Some(&citizen), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let bad = json!({ "title": "x", "indicators": [{ "type": "phone", "value": "12" }] });
+    let (s, _) = call(&app, "POST", "/api/v1/requests", Some(&citizen), Some(bad)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn investigator_runs_incidents_and_reviews_requests() {
+    let app = app();
+    let (admin, inv, citizen) = three_roles(&app).await;
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&inv), None).await;
+    assert_eq!(v["user"]["role"], "investigator");
+
+    for title in ["Первая заявка", "Вторая заявка"] {
+        let req = json!({ "title": title, "indicators": [{ "type": "domain", "value": "Fraud-Site.test" }] });
+        let (s, _) = call(&app, "POST", "/api/v1/requests", Some(&citizen), Some(req)).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+    let (_, v) = call(&app, "GET", "/api/v1/stats", Some(&inv), None).await;
+    assert_eq!(v["pending_requests"], 2);
+
+    // Принятая заявка становится инцидентом с индикаторами; второй раз принять нельзя.
+    let (s, v) = call(&app, "POST", "/api/v1/requests/1/accept", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let incident = v["incident_id"].as_i64().unwrap();
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&citizen), None).await;
+    assert_eq!(v["incident"]["title"], "Первая заявка");
+    assert_eq!(v["incident"]["request_id"], 1);
+    assert_eq!(v["indicators"][0]["value"], "fraud-site.test");
+    let (s, _) = call(&app, "POST", "/api/v1/requests/1/accept", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(&app, "POST", "/api/v1/requests/1/reject", Some(&inv), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    let (s, _) = call(&app, "POST", "/api/v1/requests/2/reject", Some(&inv), Some(json!({ "comment": "Мало данных" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/requests", Some(&citizen), None).await;
+    let by_id = |id: i64| v["requests"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+    assert_eq!((by_id(1)["status"].clone(), by_id(1)["incident_id"].clone()), (json!("accepted"), json!(incident)));
+    assert_eq!((by_id(2)["status"].clone(), by_id(2)["comment"].clone()), (json!("rejected"), json!("Мало данных")));
+    assert_eq!(by_id(2)["reviewer"], "sledovatel");
+    let (s, _) = call(&app, "POST", "/api/v1/requests/99/accept", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Следователь создаёт и правит инциденты.
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(json!({ "title": "Свой" }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let patch = json!({ "title": "Новое название", "description": "Уточнено", "status": "closed" });
+    let (s, _) = call(&app, "PATCH", &format!("/api/v1/incidents/{incident}"), Some(&inv), Some(patch)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "PATCH", &format!("/api/v1/incidents/{incident}"), Some(&inv), Some(json!({ "title": "  " }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&inv), None).await;
+    assert_eq!(v["incident"]["title"], "Новое название");
+    assert_eq!(v["incident"]["description"], "Уточнено");
+    assert_eq!(v["incident"]["status"], "closed");
+    let ind = v["indicators"][0]["id"].as_i64().unwrap();
+    let (s, _) = call(&app, "DELETE", &format!("/api/v1/incidents/{incident}/indicators/{ind}"), Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&inv), None).await;
+    assert_eq!(v["indicators"].as_array().unwrap().len(), 0);
+
+    // Сервисы, пользователи и удаление инцидентов — только админ.
+    for (method, path) in [("GET", "/api/v1/services"), ("GET", "/api/v1/users"), ("DELETE", "/api/v1/incidents/1")] {
+        let (s, _) = call(&app, method, path, Some(&inv), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    let (s, _) = call(&app, "DELETE", &format!("/api/v1/incidents/{incident}"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = call(&app, "GET", "/api/v1/services", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Админ не может поменять роль себе и выдать несуществующую.
+    let (s, _) = call(&app, "PATCH", "/api/v1/users/1", Some(&admin), Some(json!({ "role": "user" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, "PATCH", "/api/v1/users/3", Some(&admin), Some(json!({ "role": "boss" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = call(&app, "GET", "/api/v1/users", Some(&admin), None).await;
+    let roles: Vec<&str> = v["users"].as_array().unwrap().iter().map(|u| u["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["admin", "investigator", "user"]);
+}
+
+#[tokio::test]
+async fn admin_is_chosen_by_configured_email() {
+    let conn = Connection::open_in_memory().unwrap();
+    tip_core::init_db(&conn).unwrap();
+    let state = tip_core::AppState::new(conn, "test-token".into()).with_admin_email(Some("Boss@Tip.Test ".into()));
+    let app = tip_core::build_app(state, "web");
+
+    // Первый зарегистрированный с другой почтой — обычный пользователь.
+    let first = signup(&app, "early").await;
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&first), None).await;
+    assert_eq!(v["user"]["role"], "user");
+
+    let reg = json!({ "username": "owner", "email": "BOSS@tip.test", "password": "test-password-1" });
+    let (s, v) = call(&app, "POST", "/api/v1/auth/register", None, Some(reg)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v["user"]["role"], "admin");
+    // Вторую учётную запись на ту же почту завести нельзя.
+    let again = json!({ "username": "impostor", "email": "boss@tip.test", "password": "test-password-1" });
+    let (s, _) = call(&app, "POST", "/api/v1/auth/register", None, Some(again)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(&app, "POST", "/api/v1/auth/register", None, Some(json!({ "username": "nomail", "email": "not-an-email", "password": "test-password-1" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Войти можно и по почте.
+    let (s, v) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({ "username": "Boss@tip.test", "password": "test-password-1" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["user"]["username"], "owner");
+}
+
+#[test]
+fn old_database_is_upgraded_and_admin_gets_email() {
+    let conn = Connection::open_in_memory().unwrap();
+    // База в том виде, в каком её создавала первая версия ядра.
+    conn.execute_batch(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+                             role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+         CREATE TABLE incidents (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                                 status TEXT NOT NULL DEFAULT 'open', created_by INTEGER NOT NULL,
+                                 created_at TEXT NOT NULL DEFAULT (datetime('now')));
+         INSERT INTO users (username, password_hash, role) VALUES ('owner', 'x', 'admin'), ('old', 'x', 'analyst');",
+    )
+    .unwrap();
+    tip_core::init_db(&conn).unwrap();
+    tip_core::init_db(&conn).unwrap(); // повторный запуск ничего не ломает
+    let role: String = conn.query_row("SELECT role FROM users WHERE username = 'old'", [], |r| r.get(0)).unwrap();
+    assert_eq!(role, "investigator");
+
+    assert!(tip_core::claim_admin_email(&conn, "Boss@Tip.Test").unwrap());
+    let email: String = conn.query_row("SELECT email FROM users WHERE username = 'owner'", [], |r| r.get(0)).unwrap();
+    assert_eq!(email, "boss@tip.test");
+    assert!(!tip_core::claim_admin_email(&conn, "boss@tip.test").unwrap());
+}
+
+#[tokio::test]
+async fn password_can_be_reset_from_command_line() {
+    let conn = Connection::open_in_memory().unwrap();
+    tip_core::init_db(&conn).unwrap();
+    let app = tip_core::build_app(tip_core::AppState::new(conn, "test-token".into()), "web");
+    let old_token = signup(&app, "owner").await;
+    // Тот же код, что у команды `tip-core set-password`, но через отдельное соединение нельзя
+    // (база в памяти), поэтому проверяем функцию на второй базе с той же схемой.
+    let db = Connection::open_in_memory().unwrap();
+    tip_core::init_db(&db).unwrap();
+    db.execute("INSERT INTO users (username, email, password_hash, role) VALUES ('owner', 'owner@tip.test', 'x', 'admin')", []).unwrap();
+    assert!(tip_core::set_password(&db, "nobody", "new-password-1").is_err());
+    assert!(tip_core::set_password(&db, "owner", "short").is_err());
+    assert_eq!(tip_core::set_password(&db, "OWNER@tip.test", "new-password-1").unwrap(), "owner");
+    let hash: String = db.query_row("SELECT password_hash FROM users", [], |r| r.get(0)).unwrap();
+    assert!(hash.starts_with("$argon2"));
+    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&old_token), None).await;
+    assert_eq!(s, StatusCode::OK);
+}
