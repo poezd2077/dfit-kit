@@ -6,6 +6,7 @@ import { post } from './api';
 import { useToast } from './toast';
 import type { UsernameOsint } from './types';
 import { Panel } from './ui';
+import { compactErrors, ExtraFindings } from './IndicatorOsint';
 
 const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : null);
 
@@ -44,6 +45,8 @@ export function UsernamePanel({ value, data, canCheck }: { value: string; data: 
           {profiles.length > 30 && <div className="actions"><button className="ghost" onClick={() => setShowAll(!showAll)}>{showAll ? t('nick.less') : t('nick.all', { n: profiles.length })}</button></div>}
         </>
       ) : <p className="dim">{t('nick.none')}</p>}
+      <ExtraFindings findings={r?.findings} />
+      {r?.extra_errors && compactErrors(r.extra_errors).map((e) => <p className="note" key={e}>{e}</p>)}
       {r && <p className="note">{t('nick.checked', { n: r.sites_checked, who: data?.checked_by ?? '—', when: data?.checked_at })}</p>}
       <p className="note">{t('nick.caution')}</p>
       {canCheck && (

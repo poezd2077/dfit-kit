@@ -38,6 +38,9 @@ from osint_toolkit.modules.phone.numbering import PhoneNumberingModule  # noqa: 
 from osint_toolkit.net.services import NetworkServices  # noqa: E402
 from osint_toolkit.modules.username.maigret import DISCLAIMER, parse_report  # noqa: E402
 
+# Свои модули (вне vendor/): локальные файлы и веб-поиск через DuckDuckGo.
+from osint_modules import LocalFilesSearchModule, SocialMediaSearchModule, WebCascadeSearchModule  # noqa: E402
+
 NAME = "osint-service"
 TOKEN = os.environ.get("TIP_SERVICE_TOKEN", "")
 ADDR = os.environ.get("SERVICE_ADDR", "127.0.0.1:8105")
@@ -141,15 +144,16 @@ def mentions_available():
 
 
 # Какие проверки для какого типа индикатора. «analyze» — без поиска по сайтам
-# (для почты — ещё DNS-запрос MX к домену), «mentions» — поисковик и Telegram-каналы.
+# (для почты — ещё DNS-запрос MX к домену), «mentions» — по кнопке: поисковик, Telegram-каналы,
+# локальные файлы (osint_modules.LocalFilesSearchModule) и каскадный поиск DuckDuckGo.
 # Новый тип — добавить строку сюда (и тип в ядре); новый модуль — в нужный список.
 CHECKS = {
     "phone": {"target": TargetType.PHONE, "analyze": lambda: [PhoneNumberingModule()], "analyze_net": False,
-              "mentions": lambda: [PhoneMentionsModule(), KzTelegramMentions()]},
+              "mentions": lambda: [PhoneMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
     "email": {"target": TargetType.EMAIL, "analyze": lambda: [EmailSyntaxModule(), DisposableEmailModule(), MxModule()],
-              "analyze_net": True, "mentions": lambda: [EmailMentionsModule(), KzTelegramMentions()]},
+              "analyze_net": True, "mentions": lambda: [EmailMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
     "name": {"target": TargetType.NAME, "analyze": lambda: [], "analyze_net": False,
-             "mentions": lambda: [NameMentionsModule(), KzTelegramMentions()]},
+             "mentions": lambda: [NameMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
 }
 
 
@@ -205,6 +209,18 @@ def maigret_argv(username, workdir):
 
 
 def handle_username(body):
+    """Ник: Maigret (профили на сайтах) + свои модули — локальные файлы и поиск по соцсетям.
+    Ошибки своих модулей идут в extra_errors: они не должны помечать всю проверку неудачной."""
+    result = maigret_check(body)  # неверный ник — ValueError раньше любых запросов
+    extra = asyncio.run(run_modules(result["username"], [LocalFilesSearchModule(), SocialMediaSearchModule()],
+                                    network=True, kind=TargetType.USERNAME))
+    result["findings"] = extra["findings"]
+    result["extra_errors"] = extra["errors"]
+    result["limitations"] = result["limitations"] + [x for x in extra["limitations"] if x not in result["limitations"]]
+    return result
+
+
+def maigret_check(body):
     username = str(body.get("username", "")).strip().lstrip("@").lower()
     if not USERNAME_RE.match(username):
         raise ValueError("ник должен быть из латиницы, цифр, «_», «.», «-»")

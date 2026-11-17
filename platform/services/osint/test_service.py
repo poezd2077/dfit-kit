@@ -75,11 +75,11 @@ class ServiceTest(unittest.TestCase):
 
     def test_username_check_validates_and_reports_missing_maigret(self):
         with self.assertRaises(ValueError):
-            service.handle_username({"username": "плохой ник"})
+            service.handle_username({"username": "плохой ник"})  # ValueError до любых запросов
         saved = service.MAIGRET_PY
         try:
             service.MAIGRET_PY = service.Path("/nonexistent/python")
-            r = service.handle_username({"username": "@Bank_Support_KZ"})
+            r = service.maigret_check({"username": "@Bank_Support_KZ"})  # без сетевых модулей
         finally:
             service.MAIGRET_PY = saved
         self.assertEqual(r["username"], "bank_support_kz")

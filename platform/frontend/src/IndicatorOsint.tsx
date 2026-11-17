@@ -14,6 +14,56 @@ const safeUrl = (u: unknown) => (typeof u === 'string' && /^https?:\/\//i.test(u
 
 export const OSINT_TYPES: IndicatorType[] = ['phone', 'email', 'name'];
 
+/** Много одинаковых ошибок одного модуля (например, 16 запросов к DuckDuckGo с «HTTP 202») — одной строкой. */
+export function compactErrors(errors: string[]): string[] {
+  const byModule = new Map<string, string[]>();
+  for (const e of errors) {
+    const mod = e.split(':', 1)[0];
+    byModule.set(mod, [...(byModule.get(mod) ?? []), e]);
+  }
+  return [...byModule.values()].flatMap((list) => (list.length > 3 ? [`${list[0]} … (ещё ${list.length - 1})`] : list));
+}
+
+/** Находки своих модулей OSINT Service: локальные файлы и веб-поиск DuckDuckGo. */
+export function ExtraFindings({ findings }: { findings: OsintFinding[] | undefined }) {
+  const { t } = useTranslation();
+  const local = (findings ?? []).filter((f) => f.module === 'local.files');
+  const web = (findings ?? []).filter((f) => f.module === 'web.cascade' || f.module === 'web.social');
+  if (!local.length && !web.length) return null;
+  return (
+    <>
+      {local.length > 0 && (
+        <>
+          <h3 className="sub">{t('osint.localFiles')} · {local.length}</h3>
+          <ul className="mentions">
+            {local.slice(0, 50).map((f, i) => (
+              <li key={i}><span className="mono wrap">{String(f.value)}</span><div className="dim mono wrap">{f.source}</div></li>
+            ))}
+          </ul>
+          {local.length > 50 && <p className="note">{t('osint.more', { n: local.length - 50 })}</p>}
+          <p className="note">{t('osint.localNote')}</p>
+        </>
+      )}
+      {web.length > 0 && (
+        <>
+          <h3 className="sub">{t('osint.webSearch')} · {web.length}</h3>
+          <ul className="mentions">
+            {web.slice(0, 50).map((f, i) => {
+              const href = safeUrl(f.url);
+              return (
+                <li key={i}>
+                  {href ? <a href={href} target="_blank" rel="noopener noreferrer nofollow">{String(f.value)}</a> : <span>{String(f.value)}</span>}
+                  <span className="dim"> · {f.source}</span> <span className="tag">{t('osint.unverified')}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
 export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: IndicatorType; value: string; osint: PhoneOsint | null | undefined; canCheck: boolean }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -85,7 +135,8 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
       ) : blind ? <p><span className="tag hit">{t('osint.blind')}</span></p> : <p className="dim">{t('osint.none')}</p>}
       {blind && <p className="note">{t('osint.blindHint', { n: scope?.queries_planned })}</p>}
       {men?.limitations.map((l) => <p className="note" key={l}>{l}</p>)}
-      {men?.errors.map((e) => <p className="note" key={e}>{e}</p>)}
+      <ExtraFindings findings={men?.findings} />
+      {men && compactErrors(men.errors).map((e) => <p className="note" key={e}>{e}</p>)}
       {men && <p className="note">{t('osint.searched', { who: osint?.mentions_by ?? '—', when: osint?.mentions_at })}</p>}
       <p className="note">{t('osint.caution')}</p>
       {canCheck && (

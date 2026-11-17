@@ -2746,7 +2746,10 @@ async fn username_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): 
                 Some(v["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; "))
             }
             Some(v) => {
-                let result = json!({ "profiles": v["profiles"], "sites_checked": v["sites_checked"], "limitations": v["limitations"] });
+                // Кроме профилей Maigret — находки своих модулей OSINT Service (локальные файлы, соцсети).
+                let result = json!({ "profiles": v["profiles"], "sites_checked": v["sites_checked"], "limitations": v["limitations"],
+                                     "findings": v.get("findings").cloned().unwrap_or(json!([])),
+                                     "extra_errors": v.get("extra_errors").cloned().unwrap_or(json!([])) });
                 sqlx::query(
                     "INSERT INTO username_osint (username, result, checked_at, checked_by) VALUES ($1, $2, now(), $3)
                      ON CONFLICT (username) DO UPDATE SET result = excluded.result, checked_at = now(), checked_by = $3",

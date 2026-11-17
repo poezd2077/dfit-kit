@@ -145,5 +145,5 @@ export interface CollectorSettings {
 export interface UsernameProfile { site: string; url: string; tags: string[]; check: string; similar: boolean }
 export interface UsernameOsint {
   pending: boolean; error: string | null; checked_at: string | null; checked_by: string | null;
-  result: { profiles: UsernameProfile[]; sites_checked: number; limitations: string[] } | null;
+  result: { profiles: UsernameProfile[]; sites_checked: number; limitations: string[]; findings?: OsintFinding[]; extra_errors?: string[] } | null;
 }

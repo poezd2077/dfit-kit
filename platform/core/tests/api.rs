@@ -1060,6 +1060,8 @@ async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>
         }))
         .route("/api/v1/username/check", axum::routing::post(|axum::Json(b): axum::Json<Value>| async move {
             axum::Json(json!({ "success": true, "username": b["username"], "sites_checked": 500, "errors": [], "limitations": ["Совпадает только имя"],
+                "findings": [{ "module": "local.files", "attribute": "local.files", "value": "phone=+7707; Строка=2", "confidence": "confirmed", "source": "/data/leads.csv", "url": "file:///data/leads.csv" }],
+                "extra_errors": ["site:vk.com bank_support_kz: HTTP 202"],
                 "profiles": [{ "site": "GitHub", "url": format!("https://github.com/{}", b["username"].as_str().unwrap()), "tags": ["coding"], "check": "status_code", "similar": false }] }))
         }))
         .route("/api/v1/health", axum::routing::get(|| async {
@@ -1310,6 +1312,8 @@ async fn usernames_are_a_type_and_are_checked_on_demand() {
     }
     let u = &done["username_osint"];
     assert_eq!(u["result"]["profiles"][0]["url"], "https://github.com/bank_support_kz");
+    assert_eq!(u["result"]["findings"][0]["module"], "local.files");
+    assert_eq!(u["result"]["extra_errors"][0], "site:vk.com bank_support_kz: HTTP 202");
     assert_eq!((u["result"]["sites_checked"].clone(), u["checked_by"].clone()), (json!(500), json!("sledovatel")));
 }
 

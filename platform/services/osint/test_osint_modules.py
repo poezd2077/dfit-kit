@@ -201,5 +201,59 @@ class WebSearch(unittest.TestCase):
         self.assertEqual((r["ran"], r["skipped"]), (["local.files"], []))
 
 
+class WiredIntoService(unittest.TestCase):
+    """Модули подключены к проверкам сервиса: номер/почта/ФИО — каскад, ник — соцсети; везде локальные файлы."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeDDG)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        FakeDDG.queries, FakeDDG.status = [], 200
+        self.saved = (M.LOCAL_DIR, M.WebCascadeSearchModule.search_url, M.asyncio.sleep, service.MAIGRET_PY)
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "leads.csv").write_text("ФИО;Телефон\nИванов Иван;+77071234567\nbank_support;x\n", encoding="utf-8")
+        M.LOCAL_DIR = self.dir
+        M.WebCascadeSearchModule.search_url = "http://127.0.0.1:%d/html/" % self.server.server_address[1]
+        sleep = self.saved[2]
+        M.asyncio.sleep = lambda *_: sleep(0)
+
+    def tearDown(self):
+        M.LOCAL_DIR, M.WebCascadeSearchModule.search_url, M.asyncio.sleep, service.MAIGRET_PY = self.saved
+
+    def test_checks_table_lists_the_new_modules(self):
+        for kind in ("phone", "email", "name"):
+            names = [m.name for m in service.CHECKS[kind]["mentions"]()]
+            self.assertIn("local.files", names)
+            self.assertIn("web.cascade", names)
+
+    def test_name_check_runs_local_files_and_web_cascade(self):
+        r = service.handle_indicator_mentions({"type": "name", "value": "Иванов Иван"})
+        self.assertIn("local.files", r["ran"])
+        self.assertIn("web.cascade", r["ran"])
+        by = {}
+        for f in r["findings"]:
+            by.setdefault(f["module"], []).append(f)
+        self.assertIn("ФИО=Иванов Иван", by["local.files"][0]["value"])
+        self.assertEqual(by["web.cascade"][0]["confidence"], "unverified")
+        self.assertEqual(len([q for q, _ in FakeDDG.queries]), 16)
+
+    def test_username_check_adds_local_files_and_social_search(self):
+        service.MAIGRET_PY = Path("/nonexistent/python")  # Maigret не установлен — свои модули всё равно работают
+        r = service.handle_username({"username": "@Bank_Support"})
+        mods = {f["module"] for f in r["findings"]}
+        self.assertEqual(mods, {"local.files", "web.social"})
+        self.assertEqual(len(FakeDDG.queries), 6, "только соцсети, без всего каскада")
+        FakeDDG.status = 202
+        r = service.handle_username({"username": "bank_support"})
+        self.assertEqual(len(r["extra_errors"]), 6)
+        self.assertTrue(any("Maigret" in e for e in r["errors"]))
+
+
 if __name__ == "__main__":
     unittest.main()
