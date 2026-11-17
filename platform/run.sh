@@ -11,7 +11,8 @@
 #   ./run.sh backup [база] — резервная копия базы (по умолчанию tip) в папку backups/
 #   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое)
 #   ./run.sh prod          — всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
-#   ./run.sh stop          — остановить PostgreSQL
+#   ./run.sh searxng       — поднять свой поисковик SearXNG для поиска упоминаний номеров (один раз)
+#   ./run.sh stop          — остановить PostgreSQL и SearXNG
 set -e
 cd "$(dirname "$0")"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -62,18 +63,35 @@ ensure_db() {  # создать базу, если её ещё нет
 }
 
 case "$mode" in
-  stop) dc stop; exit 0 ;;
+  stop) dc --profile searxng stop; exit 0 ;;
+  searxng)
+    # Свой SearXNG: ключ и адреса пишутся в .env один раз, дальше ./run.sh поднимает его сам.
+    grep -q '^SEARXNG_SECRET=' .env || echo "SEARXNG_SECRET=$(rand)" >> .env
+    grep -q '^OSINT_SEARXNG_URL=' .env || echo "OSINT_SEARXNG_URL=http://127.0.0.1:${SEARXNG_PORT:-8888}" >> .env
+    grep -q '^OSINT_SEARXNG_URL_DOCKER=' .env || echo "OSINT_SEARXNG_URL_DOCKER=http://searxng:8080" >> .env
+    set -a; . ./.env; set +a
+    dc --profile searxng up -d searxng
+    for _ in $(seq 60); do curl -sf "$OSINT_SEARXNG_URL/healthz" >/dev/null 2>&1 && break; sleep 1; done
+    curl -sf "$OSINT_SEARXNG_URL/healthz" >/dev/null && echo "SearXNG работает: $OSINT_SEARXNG_URL. Перезапустите ./run.sh — OSINT Service начнёт искать упоминания." \
+      || { echo "SearXNG не ответил: docker compose logs searxng"; exit 1; }
+    exit 0 ;;
   prod)
     [ -n "$TIP_DOMAIN" ] || { echo "Впишите в .env строку TIP_DOMAIN=ваш.домен (для пробы на этом компьютере — localhost)"; exit 2; }
     shift
     dc -f docker-compose.yml -f docker-compose.prod.yml --profile app up --build -d "$@"
     echo "Платформа запущена: https://$TIP_DOMAIN${TIP_HTTPS_PORT:+:$TIP_HTTPS_PORT}"
     exit 0 ;;
-  docker) shift; exec_args=("$@"); dc --profile app up --build "${exec_args[@]}"; exit 0 ;;
+  docker)
+    shift; profiles=(--profile app); [ -n "$OSINT_SEARXNG_URL_DOCKER" ] && profiles+=(--profile searxng)
+    dc "${profiles[@]}" up --build "$@"; exit 0 ;;
 esac
 
 dc up -d --wait db >/dev/null
 echo "PostgreSQL работает (127.0.0.1:${TIP_DB_PORT:-5433})."
+# Свой SearXNG, если его поднимали командой ./run.sh searxng.
+if [ -n "$SEARXNG_SECRET" ] && [ "$OSINT_SEARXNG_URL" = "http://127.0.0.1:${SEARXNG_PORT:-8888}" ]; then
+  dc --profile searxng up -d searxng >/dev/null 2>&1 && echo "SearXNG работает ($OSINT_SEARXNG_URL)." || echo "SearXNG не запустился — поиск упоминаний недоступен."
+fi
 
 case "$mode" in
   backup)

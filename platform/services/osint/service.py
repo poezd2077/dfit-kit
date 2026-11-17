@@ -75,6 +75,9 @@ async def run_modules(phone, modules, network):
             except TimeoutError:
                 errors.append("%s: не уложился во время" % module.name)
                 continue
+            except Exception as exc:  # сетевые сбои источника — в отчёт, остальные модули продолжают
+                errors.append("%s: %s" % (module.name, exc))
+                continue
             ran.append(module.name)
             for f in out.findings:
                 if f.ephemeral or f.is_helper:

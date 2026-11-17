@@ -25,6 +25,8 @@ export function IndicatorPage() {
   const page = useQuery({
     queryKey: ['indicator', type, value],
     queryFn: () => get<IndicatorData>(`/indicator?type=${encodeURIComponent(type)}&value=${encodeURIComponent(value)}`),
+    // Пока идёт фоновый поиск упоминаний, перечитываем страницу.
+    refetchInterval: (q) => (q.state.data?.osint?.mentions_pending ? 5000 : false),
   });
   const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
 

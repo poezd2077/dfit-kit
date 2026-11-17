@@ -1117,7 +1117,19 @@ async fn phones_from_the_database_are_checked_by_osint_service() {
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "8 700 555 66 77" }))).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(v["osint"]["mentions_by"], "sledovatel");
+    assert_eq!(v["started"], true, "поиск упоминаний идёт в фоне");
+    // Результат появляется на странице номера, когда фоновый поиск закончится.
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        let (_, v) = call(&app, "GET", "/api/v1/indicator?type=phone&value=%2B77005556677", Some(&inv), None).await;
+        if v["osint"]["mentions_pending"] == false && !v["osint"]["mentions_at"].is_null() {
+            done = v;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(done["osint"]["mentions_by"], "sledovatel");
+    assert_eq!(done["osint"]["mentions_error"], Value::Null);
     assert!(!asked.lock().unwrap().iter().any(|a| a.contains("+77009998877")), "чужие номера не уходят в сервис");
 
     // Всё записано в журнал.

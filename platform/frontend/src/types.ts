@@ -108,6 +108,7 @@ export interface OsintRun {
 export interface PhoneOsint {
   offline: OsintRun | null; offline_at: string | null;
   mentions: OsintRun | null; mentions_at: string | null; mentions_by: string | null;
+  mentions_pending?: boolean; mentions_error?: string | null;
 }
 export interface OsintSettings {
   mentions_enabled: boolean; daily_limit: number; min_incidents: number;

@@ -30,7 +30,7 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
   const check = async () => {
     setChecking(true);
     // Даже при ошибке офлайн-сведения могли обновиться — перечитываем страницу в любом случае.
-    try { await post('/indicator/osint', { value }); } catch (err) { toast.error(err); } finally { await qc.invalidateQueries(); setChecking(false); }
+    try { await post('/indicator/osint', { value }); toast.show(t('osint.started')); } catch (err) { toast.error(err); } finally { await qc.invalidateQueries(); setChecking(false); }
   };
 
   return (
@@ -48,6 +48,8 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
       {off?.errors.map((e) => <p className="note" key={e}>{e}</p>)}
 
       <h3 className="sub">{t('osint.mentions')}</h3>
+      {osint?.mentions_pending && <p><span className="tag hit">{t('osint.pending')}</span></p>}
+      {osint?.mentions_error && <p className="note">{t('osint.failed', { why: osint.mentions_error })}</p>}
       {!men ? <p className="dim">{t('osint.noSearch')}</p> : mentions.length ? (
         <ul className="mentions">
           {mentions.map((f, i) => {
@@ -70,7 +72,7 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
       <p className="note">{t('osint.caution')}</p>
       {canCheck && (
         <>
-          <div className="actions"><button className="ghost" disabled={checking} onClick={() => void check()}>{checking ? t('osint.checking') : t('osint.check')}</button></div>
+          <div className="actions"><button className="ghost" disabled={checking || !!osint?.mentions_pending} onClick={() => void check()}>{checking ? t('osint.checking') : t('osint.check')}</button></div>
           <p className="note">{t('osint.checkHint')}</p>
         </>
       )}

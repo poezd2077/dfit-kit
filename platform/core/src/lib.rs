@@ -2621,6 +2621,15 @@ async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e)
 
 /// Сколько номеров за один проход получают офлайн-анализ.
 const OSINT_OFFLINE_BATCH: i64 = 100;
+/// Поиск упоминаний идёт минутами, поэтому по кнопке он запускается в фоне.
+/// Здесь — номера, для которых поиск идёт сейчас (None) или последний поиск не удался (Some(причина)).
+fn mention_jobs() -> &'static std::sync::Mutex<HashMap<String, Option<String>>> {
+    static JOBS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<String>>>> = std::sync::OnceLock::new();
+    JOBS.get_or_init(Default::default)
+}
+/// Сколько ждать поиска упоминаний одного номера.
+const OSINT_MENTIONS_TIMEOUT: Duration = Duration::from_secs(900);
+
 /// Упоминания ищем только у номеров, которые офлайн-разбор признал существующими.
 const VALID_PHONE: &str = r#"p.offline::jsonb -> 'findings' @> '[{"attribute": "phone.valid", "value": true}]'"#;
 /// Повторно искать упоминания номера не чаще, чем раз в столько дней.
@@ -2763,7 +2772,7 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
     .fetch_optional(&st.db)
     .await?;
     let Some(phone) = next else { return Ok((offline, 0)) };
-    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &json!({ "phone": phone }), Duration::from_secs(300)).await
+    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &json!({ "phone": phone }), OSINT_MENTIONS_TIMEOUT).await
     else {
         return Ok((offline, 0));
     };
@@ -2797,9 +2806,12 @@ async fn load_osint(db: &PgPool, phone: &str) -> Result<Option<Value>, ApiError>
     .bind(phone)
     .fetch_optional(db)
     .await?;
+    let job = mention_jobs().lock().unwrap().get(phone).cloned();
     Ok(row.map(|(offline, offline_at, mentions, mentions_at, by)| {
         let parse = |t: Option<String>| t.and_then(|x| serde_json::from_str::<Value>(&x).ok());
         json!({
+            "mentions_pending": matches!(job, Some(None)),
+            "mentions_error": job.flatten(),
             "offline": parse(offline), "offline_at": offline_at,
             "mentions": parse(mentions), "mentions_at": mentions_at,
             "mentions_by": if mentions_at.is_some() { json!(by.unwrap_or_else(|| "автоматически".into())) } else { Value::Null },
@@ -2828,15 +2840,38 @@ async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): Api
     let body = json!({ "phone": phone });
     let v = call_service_within(&st, "osint-service", "/phone/analyze", &body, Duration::from_secs(10)).await.ok_or_else(unavailable)?;
     store_offline(&st.db, &phone, &osint_result(&v)).await?;
-    let v = call_service_within(&st, "osint-service", "/phone/mentions", &body, Duration::from_secs(300)).await.ok_or_else(unavailable)?;
-    if let Some(why) = mentions_skipped(&v) {
-        // Офлайн-сведения уже сохранены; прежний результат поиска не затираем.
-        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", format!("Сведения о номере обновлены, но поиск упоминаний не выполнялся: {why}")));
+    {
+        let mut jobs = mention_jobs().lock().unwrap();
+        if matches!(jobs.get(&phone), Some(None)) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "busy", "Поиск упоминаний этого номера уже идёт"));
+        }
+        jobs.insert(phone.clone(), None);
     }
-    store_mentions(&st.db, &phone, &osint_result(&v), Some(user.id)).await?;
     let mut db = st.db.acquire().await?;
     audit(&mut db, Some(user.id), "osint.check", &phone).await;
-    ok(json!({ "success": true, "osint": load_osint(&st.db, &phone).await? }))
+    drop(db);
+    // Поиск упоминаний — в фоне; страница номера покажет результат, когда он будет готов.
+    let (bg, who, ph) = (st.clone(), user.id, phone.clone());
+    tokio::spawn(async move {
+        let failure = match call_service_within(&bg, "osint-service", "/phone/mentions", &json!({ "phone": ph }), OSINT_MENTIONS_TIMEOUT).await {
+            None => Some("OSINT Service не ответил".to_string()),
+            Some(v) => match mentions_skipped(&v) {
+                // Ни один источник не отработал: прежний результат не затираем.
+                Some(why) => Some(if v["errors"].as_array().is_some_and(|e| !e.is_empty()) {
+                    v["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ")
+                } else {
+                    format!("поиск не выполнялся: {why}")
+                }),
+                None => store_mentions(&bg.db, &ph, &osint_result(&v), Some(who)).await.err().map(|e| e.message),
+            },
+        };
+        let mut jobs = mention_jobs().lock().unwrap();
+        match failure {
+            Some(why) => { jobs.insert(ph, Some(why)); }
+            None => { jobs.remove(&ph); }
+        }
+    });
+    ok(json!({ "success": true, "started": true, "osint": load_osint(&st.db, &phone).await? }))
 }
 
 async fn get_osint_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult {

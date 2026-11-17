@@ -1,0 +1,30 @@
+# SearXNG для OSINT Service: только для своей платформы, наружу не открыт.
+# Ключ server.secret_key берётся из переменной SEARXNG_SECRET (её создаёт run.sh в .env).
+use_default_settings:
+  engines:
+    # Остальные поисковики с домашнего адреса отвечают капчей или «слишком много запросов».
+    keep_only: [bing, mojeek, startpage, yahoo]
+
+general:
+  instance_name: "TIP SearXNG"
+
+server:
+  limiter: false          # запросы идут только от своей платформы
+  image_proxy: false
+  public_instance: false
+
+search:
+  safe_search: 0
+  default_lang: "ru"
+  formats: [html, json]   # OSINT Service запрашивает результаты в JSON
+
+ui:
+  static_use_hash: true
+
+engines:
+  - name: mojeek
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: yahoo
+    disabled: false
