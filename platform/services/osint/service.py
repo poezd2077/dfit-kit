@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -41,11 +42,46 @@ CORE_URL = os.environ.get("TIP_CORE_URL", "http://127.0.0.1:8080").rstrip("/")
 LOG = logging.getLogger(NAME)
 
 
-def settings():
+class KzTelegramMentions(TelegramMentionsModule):
+    """Поиск номера в публичных Telegram-каналах с записями, принятыми в Казахстане.
+
+    Поиск Telegram ищет по словам: пост с «+7(708) 382-13-76» находится по «382-13-76»
+    или «708 382 13 76», но не по «77083821376» и не по «+7 708 382 1376», которые даёт
+    инструмент. Код инструмента не меняем — добавляем свои варианты в начало списка."""
+
+    @staticmethod
+    def spellings(target, settings):
+        digits = re.sub(r"\D", "", target.normalized)
+        own = []
+        if len(digits) == 11 and digits.startswith("7"):
+            code, a, b, c = digits[1:4], digits[4:7], digits[7:9], digits[9:11]
+            own = ["%s-%s-%s" % (a, b, c), "%s %s %s %s" % (code, a, b, c)]
+        base = TelegramMentionsModule.spellings(target, settings)
+        return list(dict.fromkeys(own + base))[: max(settings.tg_variants, len(own))]
+
+
+CHANNEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+
+
+def channel_names(raw):
+    """«@name», «t.me/name», «https://t.me/s/name» -> «name»; неверные имена отбрасываются."""
+    out = []
+    for r in raw if isinstance(raw, list) else []:
+        name = re.sub(r"^(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?", "", str(r).strip(), flags=re.I).lstrip("@").split("/")[0]
+        if CHANNEL_RE.match(name) and name not in out:
+            out.append(name)
+    return out[:50]
+
+
+def settings(channels=None):
     # Настройки инструмента берутся из переменных OSINT_* (OSINT_SEARXNG_URL и др.).
     # Номера в платформе уже в формате +7…, регион по умолчанию — Казахстан.
+    # Каналы Telegram ядро передаёт в запросе — те же, что администратор задал для Collector Service.
     os.environ.setdefault("OSINT_DEFAULT_REGION", "KZ")
-    return Settings(_env_file=None)
+    extra = {}
+    if channels:
+        extra = {"tg_channels": ",".join(channels), "tg_max_channels": max(len(channels), 20), "tg_variants": 4}
+    return Settings(_env_file=None, **extra)
 
 
 def finding_json(f):
@@ -56,8 +92,8 @@ def finding_json(f):
     }
 
 
-async def run_modules(phone, modules, network):
-    s = settings()
+async def run_modules(phone, modules, network, channels=None):
+    s = settings(channels)
     target = parse_as(phone, TargetType.PHONE, default_region=s.default_region)
     net = NetworkServices(s) if network else None
     found, limits, errors, ran, skipped, hidden = [], [], [], [], [], 0
@@ -105,7 +141,8 @@ def handle_analyze(body):
 
 
 def handle_mentions(body):
-    return asyncio.run(run_modules(str(body.get("phone", "")), [PhoneMentionsModule(), TelegramMentionsModule()], network=True))
+    channels = channel_names(body.get("tg_channels"))
+    return asyncio.run(run_modules(str(body.get("phone", "")), [PhoneMentionsModule(), KzTelegramMentions()], network=True, channels=channels))
 
 
 ROUTES = {"/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions}

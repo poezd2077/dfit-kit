@@ -56,6 +56,23 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((r["ran"], r["findings"]), ([], []))
         self.assertEqual({s["module"] for s in r["skipped"]}, {"mentions.phone", "mentions.telegram"})
 
+    def test_channels_from_the_platform_enable_telegram_search_without_a_provider(self):
+        from osint_toolkit.modules.mentions.telegram import TelegramMentionsModule
+        self.assertFalse(TelegramMentionsModule().availability(service.settings()).available)
+        names = service.channel_names(["@police_kz", "https://t.me/s/abc_def", "t.me/xyz_123/5", "bad name", "x"])
+        self.assertEqual(names, ["police_kz", "abc_def", "xyz_123"])
+        s = service.settings(names)
+        self.assertTrue(TelegramMentionsModule().availability(s).available)
+        self.assertEqual(TelegramMentionsModule.configured_channels(s), names)
+
+    def test_kazakh_spellings_come_first_in_telegram_search(self):
+        from osint_toolkit.core.detector import parse_as
+        from osint_toolkit.core.models import TargetType
+        target = parse_as("+77083821376", TargetType.PHONE, default_region="KZ")
+        got = service.KzTelegramMentions.spellings(target, service.settings(["egov_kz"]))
+        self.assertEqual(got[:2], ["382-13-76", "708 382 13 76"])
+        self.assertIn("77083821376", got)
+
     def test_mentions_through_a_search_provider(self):
         web = ThreadingHTTPServer(("127.0.0.1", 0), FakeWeb)
         threading.Thread(target=web.serve_forever, daemon=True).start()

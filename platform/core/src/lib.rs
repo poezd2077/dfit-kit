@@ -2629,6 +2629,13 @@ async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e)
 
 /// Сколько номеров за один проход получают офлайн-анализ.
 const OSINT_OFFLINE_BATCH: i64 = 100;
+/// Что отправить OSINT Service для поиска упоминаний: номер и публичные Telegram-каналы,
+/// которые администратор задал для Collector Service (в них ищется номер через t.me/s/<канал>?q=).
+async fn mentions_body(db: &PgPool, phone: &str) -> Result<Value, ApiError> {
+    let channels = collector_config(db).await?.channels;
+    Ok(json!({ "phone": phone, "tg_channels": channels }))
+}
+
 /// Поиск упоминаний идёт минутами, поэтому по кнопке он запускается в фоне.
 /// Здесь — номера, для которых поиск идёт сейчас (None) или последний поиск не удался (Some(причина)).
 fn mention_jobs() -> &'static std::sync::Mutex<HashMap<String, Option<String>>> {
@@ -2780,7 +2787,8 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
     .fetch_optional(&st.db)
     .await?;
     let Some(phone) = next else { return Ok((offline, 0)) };
-    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &json!({ "phone": phone }), OSINT_MENTIONS_TIMEOUT).await
+    let body = mentions_body(&st.db, &phone).await?;
+    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &body, OSINT_MENTIONS_TIMEOUT).await
     else {
         return Ok((offline, 0));
     };
@@ -2860,8 +2868,9 @@ async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): Api
     drop(db);
     // Поиск упоминаний — в фоне; страница номера покажет результат, когда он будет готов.
     let (bg, who, ph) = (st.clone(), user.id, phone.clone());
+    let body = mentions_body(&st.db, &phone).await?;
     tokio::spawn(async move {
-        let failure = match call_service_within(&bg, "osint-service", "/phone/mentions", &json!({ "phone": ph }), OSINT_MENTIONS_TIMEOUT).await {
+        let failure = match call_service_within(&bg, "osint-service", "/phone/mentions", &body, OSINT_MENTIONS_TIMEOUT).await {
             None => Some("OSINT Service не ответил".to_string()),
             Some(v) => match mentions_skipped(&v) {
                 // Ни один источник не отработал: прежний результат не затираем.

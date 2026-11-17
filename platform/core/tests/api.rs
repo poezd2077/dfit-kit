@@ -1040,6 +1040,10 @@ async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>
         }))
         .route("/api/v1/phone/mentions", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
             asked.lock().unwrap().push(format!("mentions {}", b["phone"].as_str().unwrap()));
+            // Каналы Telegram из настроек Collector Service передаются вместе с номером.
+            if let Some(ch) = b["tg_channels"].as_array().filter(|c| !c.is_empty()) {
+                asked.lock().unwrap().push(format!("channels {}", ch.iter().filter_map(|c| c.as_str()).collect::<Vec<_>>().join(",")));
+            }
             axum::Json(json!({ "success": true, "phone": b["phone"], "findings": [
                 { "module": "mentions.phone", "attribute": "mention.phone",
                   "value": { "url": "https://ads.test/1", "title": "Объявление" }, "confidence": "medium" } ],
@@ -1115,6 +1119,11 @@ async fn phones_from_the_database_are_checked_by_osint_service() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "+77009998877" }))).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, cfg) = call(&app, "GET", "/api/v1/settings/collector", Some(&admin), None).await;
+    let mut cfg = cfg["config"].clone();
+    cfg["channels"] = json!(["@police_kz", "antifraud_kz"]);
+    let (s, _) = call(&app, "PUT", "/api/v1/settings/collector", Some(&admin), Some(cfg)).await;
+    assert_eq!(s, StatusCode::OK);
     let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "8 700 555 66 77" }))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["started"], true, "поиск упоминаний идёт в фоне");
@@ -1129,6 +1138,7 @@ async fn phones_from_the_database_are_checked_by_osint_service() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(done["osint"]["mentions_by"], "sledovatel");
+    assert!(asked.lock().unwrap().iter().any(|a| a == "channels @police_kz,antifraud_kz"), "каналы Collector ушли в поиск: {:?}", asked.lock().unwrap());
     assert_eq!(done["osint"]["mentions_error"], Value::Null);
     assert!(!asked.lock().unwrap().iter().any(|a| a.contains("+77009998877")), "чужие номера не уходят в сервис");
 
