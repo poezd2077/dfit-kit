@@ -1,0 +1,152 @@
+import { lazy, Suspense, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { del, get, patch, post } from '../api';
+import { useAuth } from '../auth';
+import { useToast } from '../toast';
+import type { GraphData, IncidentDetail, IndicatorType } from '../types';
+import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
+import { around, incidentNodeId, incidentPath, INDICATOR_TYPES, isAdmin, isStaff, percent } from '../util';
+
+const GraphView = lazy(() => import('../GraphView'));
+
+export function IncidentPage() {
+  const { id = '' } = useParams();
+  const { t } = useTranslation();
+  const { user } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const staff = isStaff(user?.role);
+  const detail = useQuery({ queryKey: ['incident', id], queryFn: () => get<IncidentDetail>('/incidents/' + id) });
+  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [newType, setNewType] = useState<IndicatorType>('phone');
+  const [newValue, setNewValue] = useState('');
+
+  if (detail.error) return <ErrorPanel error={detail.error} />;
+  if (!detail.data) return <Loading />;
+  const { incident: inc, indicators, matches, matches_source: source } = detail.data;
+
+  const run = async (fn: () => Promise<unknown>) => {
+    try { await fn(); await qc.invalidateQueries(); } catch (e) { toast.error(e); }
+  };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => { await patch('/incidents/' + id, { title, description }); setEditing(false); });
+  };
+  const addIndicator = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => { await post(`/incidents/${id}/indicators`, { type: newType, value: newValue }); setNewValue(''); });
+  };
+  const remove = () => {
+    if (!window.confirm(t('inc.confirmDelete', { id }))) return;
+    void run(async () => {
+      await del('/incidents/' + id);
+      toast.show(t('inc.deleted', { id }));
+      navigate('/incidents');
+    });
+  };
+  const nodeId = incidentNodeId(id);
+
+  return (
+    <div>
+      <div className="crumb"><Link to="/incidents">{t('inc.crumb')}</Link> / #{inc.id}</div>
+      <div className="head">
+        <h1 className="wrap">{inc.title}</h1>
+        <StatusTag status={inc.status} />
+        <span className="dim mono">{inc.created_at} UTC · {inc.created_by}</span>
+        {inc.request_id != null && <Link className="tag" to="/requests">{t('inc.byRequest', { id: inc.request_id })}</Link>}
+        {staff && (
+          <span className="head-actions">
+            <button className="ghost" onClick={() => { setTitle(inc.title); setDescription(inc.description); setEditing(true); }}>{t('common.edit')}</button>
+            <button className="ghost" onClick={() => void run(() => patch('/incidents/' + id, { status: inc.status === 'open' ? 'closed' : 'open' }))}>
+              {inc.status === 'open' ? t('inc.close') : t('inc.reopen')}
+            </button>
+            {isAdmin(user?.role) && <button className="ghost danger" onClick={remove}>{t('common.delete')}</button>}
+          </span>
+        )}
+      </div>
+      <div className="grid g2">
+        <div className="grid">
+          <Panel title={t('common.description')} flush={false}>
+            {editing ? (
+              <form onSubmit={save}>
+                <label htmlFor="et">{t('common.title')}</label>
+                <input id="et" required maxLength={200} autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
+                <label htmlFor="ed">{t('common.description')}</label>
+                <textarea id="ed" value={description} onChange={(e) => setDescription(e.target.value)} />
+                <div className="actions">
+                  <button>{t('common.save')}</button>
+                  <button type="button" className="ghost" onClick={() => setEditing(false)}>{t('common.cancel')}</button>
+                </div>
+              </form>
+            ) : (
+              <div className="wrap pre">{inc.description || <span className="dim">{t('common.noDescription')}</span>}</div>
+            )}
+          </Panel>
+          <Panel title={t('inc.indicators')} right={indicators.length}>
+            {indicators.length ? (
+              <Table heads={staff ? [t('common.typeCol'), t('common.value'), 'SHA-256', ''] : [t('common.typeCol'), t('common.value'), 'SHA-256']}>
+                {indicators.map((i) => (
+                  <tr key={i.id}>
+                    <td><TypeTag type={i.type} /></td>
+                    <td><IndicatorLink type={i.type} value={i.value} /></td>
+                    <td className="mono dim" title={i.sha256}>{i.sha256.slice(0, 12)}…</td>
+                    {staff && (
+                      <td className="num">
+                        <button className="ghost" aria-label={t('inc.removeIndicator', { value: i.value })}
+                          onClick={() => void run(() => del(`/incidents/${id}/indicators/${i.id}`))}>✕</button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </Table>
+            ) : <Empty>{t('inc.noIndicators')}</Empty>}
+            {staff && (
+              <form className="inline-form" onSubmit={addIndicator}>
+                <div className="row">
+                  <div className="fit">
+                    <select aria-label={t('form.indicatorType')} value={newType} onChange={(e) => setNewType(e.target.value as IndicatorType)}>
+                      {INDICATOR_TYPES.map((k) => <option key={k} value={k}>{t('type.' + k)}</option>)}
+                    </select>
+                  </div>
+                  <input aria-label={t('form.indicatorValue')} placeholder="+7 777 123 45 67" required value={newValue} onChange={(e) => setNewValue(e.target.value)} />
+                  <button className="fit">{t('inc.addIndicator')}</button>
+                </div>
+              </form>
+            )}
+          </Panel>
+        </div>
+        <div className="grid">
+          <Panel title={t('inc.matches')} right={matches.length}>
+            <div className="matches">
+            {matches.length ? matches.map((m) => (
+              <div className="match" key={m.incident_id}>
+                <Link to={incidentPath(m.incident_id)}>#{m.incident_id} · {m.title}</Link>
+                <span className="bar" title={t('inc.confidence')}><i style={{ width: percent(m.confidence) + '%' }} /></span>
+                <span className="mono">{percent(m.confidence)}%</span>
+                {m.shared.map((s, n) => (
+                  <div className="dim" key={n}>
+                    {t('reason.' + s.reason, s.reason)}: <IndicatorLink type={s.type} value={s.value} />
+                    {s.matched && s.matched !== s.value && <> ↔ <span className="mono">{s.matched}</span></>}
+                  </div>
+                ))}
+              </div>
+            )) : <Empty>{t('inc.noMatches')}</Empty>}
+            </div>
+            <p className="note pad">{t('inc.matchNote')} {source === 'search-service' ? t('inc.bySearch') : t('inc.byCore')}</p>
+          </Panel>
+          <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
+            {graph.data
+              ? <Suspense fallback={<div className="viz small"><Loading /></div>}><GraphView key={id} data={around(graph.data, nodeId, 3)} size="small" focus={nodeId} /></Suspense>
+              : <div className="viz small"><Loading /></div>}
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}

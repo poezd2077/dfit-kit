@@ -19,7 +19,7 @@ async fn state() -> tip_core::AppState {
 }
 
 async fn app() -> Router {
-    tip_core::build_app(state().await, "web")
+    tip_core::build_app(state().await, "frontend/dist")
 }
 
 async fn call(app: &Router, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
@@ -211,6 +211,8 @@ async fn dashboard_search_indicator_page_and_graph() {
 
     let (_, v) = call(&app, "GET", "/api/v1/stats", Some(&t), None).await;
     assert_eq!((v["incidents"].as_i64(), v["indicators"].as_i64(), v["links"].as_i64()), (Some(3), Some(3), Some(1)));
+    assert_eq!(v["by_type"], json!([{ "type": "domain", "count": 1 }, { "type": "email", "count": 1 }, { "type": "phone", "count": 1 }]));
+    assert_eq!(v["top_indicators"], json!([{ "type": "phone", "value": "+77771234567", "incidents": 2 }]));
 
     // Поиск: кириллица без учёта регистра, телефон в любом формате, номер инцидента.
     let (_, v) = call(&app, "GET", "/api/v1/search?q=%D0%B7%D0%B2%D0%BE%D0%BD%D0%BE%D0%BA", Some(&t), None).await;
@@ -378,7 +380,7 @@ async fn investigator_runs_incidents_and_reviews_requests() {
 
 #[tokio::test]
 async fn admin_is_chosen_by_configured_email() {
-    let app = tip_core::build_app(state().await.with_admin_email(Some("Boss@Tip.Test ".into())), "web");
+    let app = tip_core::build_app(state().await.with_admin_email(Some("Boss@Tip.Test ".into())), "frontend/dist");
 
     // Первый зарегистрированный с другой почтой — обычный пользователь.
     let first = signup(&app, "early").await;
@@ -408,7 +410,7 @@ async fn password_reset_changes_login_and_closes_sessions() {
     let schema = format!("pw{}", std::process::id());
     let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
     tip_core::init_db(&db).await.unwrap();
-    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "web");
+    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "frontend/dist");
     let old_token = signup(&app, "owner").await;
 
     assert!(tip_core::set_password(&db, "nobody", "new-password-1").await.is_err());

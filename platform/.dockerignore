@@ -1,8 +1,9 @@
 target
 data
-demo-data
 .git
 .env
 config.env
 scripts
 docs
+frontend/node_modules
+frontend/dist

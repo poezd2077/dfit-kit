@@ -1,0 +1,152 @@
+// Общие кусочки интерфейса: панель, таблица, метки, форма случая.
+import { Component, useState, type FormEvent, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import type { CaseInput, IncidentStatus, IndicatorInput, IndicatorType, RequestStatus, ServiceStatus } from './types';
+import { INDICATOR_TYPES, indicatorPath } from './util';
+
+export function Panel({ title, right, flush = true, children }: { title: ReactNode; right?: ReactNode; flush?: boolean; children: ReactNode }) {
+  return (
+    <section className="panel">
+      <div className="ph">{title}{right != null && <span className="r">{right}</span>}</div>
+      <div className={'pb' + (flush ? ' flush' : '')}>{children}</div>
+    </section>
+  );
+}
+
+export function Table({ heads, children }: { heads: (string | { text: string; num?: boolean })[]; children: ReactNode }) {
+  return (
+    <div className="scroll">
+      <table>
+        <thead>
+          <tr>{heads.map((h, i) => typeof h === 'string'
+            ? <th key={i}>{h}</th>
+            : <th key={i} className={h.num ? 'num' : undefined}>{h.text}</th>)}</tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
+
+export const Empty = ({ children }: { children: ReactNode }) => <div className="empty">{children}</div>;
+export const Dash = () => <span className="dim">—</span>;
+
+export function StatusTag({ status }: { status: IncidentStatus }) {
+  const { t } = useTranslation();
+  return <span className={'tag ' + status}>{t('status.' + status)}</span>;
+}
+export function TypeTag({ type }: { type: IndicatorType }) {
+  const { t } = useTranslation();
+  return <span className={'tag ' + type}>{t('type.' + type, type)}</span>;
+}
+export function RequestTag({ status }: { status: RequestStatus }) {
+  const { t } = useTranslation();
+  const cls = status === 'pending' ? 'open' : status === 'accepted' ? 'up' : 'down';
+  return <span className={'tag ' + cls}>{t('req.' + status)}</span>;
+}
+export function ServiceTag({ status }: { status: ServiceStatus }) {
+  const { t } = useTranslation();
+  return <span className={'tag ' + (status === 'unknown' ? '' : status)}>{t('svc.' + status)}</span>;
+}
+export const LinksBadge = ({ n }: { n: number }) => (n ? <span className="tag hit">{n}</span> : <Dash />);
+
+export function IndicatorLink({ type, value }: { type: IndicatorType; value: string }) {
+  return <Link className="mono wrap" to={indicatorPath(type, value)}>{value}</Link>;
+}
+
+let rowSeq = 0;
+interface Row extends IndicatorInput { key: number }
+const newRow = (): Row => ({ key: ++rowSeq, type: 'phone', value: '' });
+
+/** Строки «тип + значение» с добавлением и удалением. */
+export function IndicatorRows({ rows, onChange }: { rows: Row[]; onChange: (rows: Row[]) => void }) {
+  const { t } = useTranslation();
+  const set = (key: number, part: Partial<IndicatorInput>) => onChange(rows.map((r) => (r.key === key ? { ...r, ...part } : r)));
+  return (
+    <div>
+      {rows.map((r) => (
+        <div className="row ind" key={r.key}>
+          <div className="fit">
+            <select aria-label={t('form.indicatorType')} value={r.type} onChange={(e) => set(r.key, { type: e.target.value as IndicatorType })}>
+              {INDICATOR_TYPES.map((k) => <option key={k} value={k}>{t('type.' + k)}</option>)}
+            </select>
+          </div>
+          <input aria-label={t('form.indicatorValue')} placeholder="+7 777 123 45 67" value={r.value}
+            onChange={(e) => set(r.key, { value: e.target.value })} />
+          <button type="button" className="ghost fit" aria-label={t('form.removeRow')}
+            onClick={() => onChange(rows.filter((x) => x.key !== r.key))}>✕</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+export const useIndicatorRows = () => useState<Row[]>(() => [newRow()]);
+export const addIndicatorRow = (rows: Row[]) => [...rows, newRow()];
+export const freshIndicatorRows = () => [newRow()];
+
+/** Форма «название + описание + индикаторы»: общая для инцидента и заявки. */
+export function CaseForm({ submitLabel, onSubmit }: { submitLabel: string; onSubmit: (body: CaseInput) => Promise<void> }) {
+  const { t } = useTranslation();
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [rows, setRows] = useIndicatorRows();
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await onSubmit({
+        title, description,
+        indicators: rows.filter((r) => r.value.trim()).map(({ type, value }) => ({ type, value })),
+      });
+      setTitle(''); setDescription(''); setRows(freshIndicatorRows());
+    } catch { /* ошибку показывает вызывающий */ } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit}>
+      <label htmlFor="case-title">{t('common.title')}</label>
+      <input id="case-title" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+      <label htmlFor="case-descr">{t('common.description')}</label>
+      <textarea id="case-descr" value={description} onChange={(e) => setDescription(e.target.value)} />
+      <label>{t('form.indicators')}</label>
+      <IndicatorRows rows={rows} onChange={setRows} />
+      <div className="actions">
+        <button type="button" className="ghost" onClick={() => setRows(addIndicatorRow(rows))}>{t('form.addRow')}</button>
+        <button disabled={busy}>{submitLabel}</button>
+      </div>
+    </form>
+  );
+}
+
+export function PageHead({ title, extra }: { title: ReactNode; extra?: ReactNode }) {
+  return <div className="head"><h1>{title}</h1>{extra}</div>;
+}
+
+export function Loading() {
+  const { t } = useTranslation();
+  return <div className="empty" aria-busy="true">{t('common.loading')}</div>;
+}
+
+export function ErrorPanel({ error }: { error: unknown }) {
+  const { t } = useTranslation();
+  return (
+    <Panel title={t('common.error')} flush={false}>
+      <p>{error instanceof Error ? error.message : String(error)}</p>
+      <Link to="/">← {t('common.back')}</Link>
+    </Panel>
+  );
+}
+
+/** Ловит сбой отрисовки страницы: показывает ошибку вместо пустого экрана. */
+export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: unknown }> {
+  state = { error: null as unknown };
+  static getDerivedStateFromError(error: unknown) { return { error }; }
+  componentDidUpdate(prev: { resetKey?: string }) {
+    // Переход на другую страницу снимает ошибку.
+    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+  }
+  render() {
+    return this.state.error ? <ErrorPanel error={this.state.error} /> : this.props.children;
+  }
+}

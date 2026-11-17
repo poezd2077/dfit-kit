@@ -1247,8 +1247,27 @@ async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     ] {
         counts.push(sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut *db).await?);
     }
+    let by_type: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT type, COUNT(*) FROM (SELECT DISTINCT type, value FROM indicators) AS t
+         GROUP BY type ORDER BY 2 DESC, type",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    // Индикаторы, которые встречаются в нескольких инцидентах: узлы сетей.
+    let top: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT type, value, COUNT(DISTINCT incident_id) FROM indicators
+         GROUP BY type, value HAVING COUNT(DISTINCT incident_id) > 1
+         ORDER BY 3 DESC, value LIMIT 8",
+    )
+    .fetch_all(&mut *db)
+    .await?;
     ok(json!({
         "success": true,
+        "by_type": by_type.into_iter().map(|(t, c)| json!({ "type": t, "count": c })).collect::<Vec<_>>(),
+        "top_indicators": top
+            .into_iter()
+            .map(|(t, v, c)| json!({ "type": t, "value": v, "incidents": c }))
+            .collect::<Vec<_>>(),
         "incidents": counts[0],
         "open": counts[1],
         "indicators": counts[2],

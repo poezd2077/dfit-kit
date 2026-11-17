@@ -153,3 +153,46 @@ select:disabled { color: var(--faint); }
   .who { margin-left: auto; }
   .viz.full { height: calc(100vh - 90px); }
 }
+
+/* ---------- добавлено для React-версии ---------- */
+#root { min-height: 100%; }
+.who select.lang, .lang-corner select { width: auto; padding: 3px 6px; font: 11px var(--mono); color: var(--dim); border-color: var(--line2); }
+.lang-corner { position: fixed; right: 16px; top: 14px; }
+.head-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.pre { white-space: pre-wrap; }
+.note.pad { padding: 0 12px 10px; }
+.inline-form { padding: 12px; border-top: 1px solid var(--line); }
+.inline-form .row { margin-bottom: 0; }
+
+/* фильтры и страницы списка */
+.filters { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.filters input[type="search"] { flex: 1; min-width: 180px; }
+.filters select { width: auto; }
+label.check { display: flex; gap: 6px; align-items: center; margin: 0; text-transform: none; letter-spacing: 0; font: 12px var(--sans); color: var(--dim); white-space: nowrap; }
+label.check input { width: auto; }
+button.sort { background: none; border: 0; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+button.sort:hover { color: var(--text); background: none; }
+th.num button.sort { width: 100%; text-align: right; }
+.pager { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 10px; border-top: 1px solid var(--line); }
+button:disabled { opacity: .4; cursor: default; }
+
+/* графики панели */
+.bars { padding: 6px 12px 10px; display: grid; gap: 6px; }
+.bar-row { display: grid; grid-template-columns: auto minmax(0, 1.4fr) minmax(40px, 1fr) auto; gap: 10px; align-items: center; }
+.bar-track { height: 6px; background: var(--line); }
+.bar-track i { display: block; height: 100%; }
+.pie { display: flex; gap: 16px; align-items: center; padding: 12px; flex-wrap: wrap; }
+.pie-chart { width: 160px; height: 160px; flex: none; }
+.pie-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; flex: 1; min-width: 140px; }
+.pie-legend li { display: flex; align-items: center; gap: 8px; }
+.pie-legend i { width: 9px; height: 9px; flex: none; }
+.pie-legend span { margin-left: auto; color: var(--dim); }
+
+/* граф на Sigma.js */
+.viz .sigma { position: absolute; inset: 0; }
+.viz .busy { color: var(--warn); }
+.graph-page { position: relative; }
+.graph-page .truncated { position: absolute; left: 10px; top: 26px; font: 10px var(--mono); color: var(--warn); pointer-events: none; }
+
+/* длинный список связей прокручивается, чтобы граф оставался на виду */
+.matches { max-height: 420px; overflow-y: auto; }

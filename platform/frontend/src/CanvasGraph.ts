@@ -1,29 +1,36 @@
-'use strict';
-// Визуализатор: силовая раскладка на canvas без сторонних библиотек.
-// TipGraph.mount(container, {nodes, edges}, {onOpen(node), focus: id}) -> {destroy, fit}
-const TipGraph = (() => {
-  const COLORS = { phone: '#3fd69b', domain: '#8fb4ff', url: '#c69bff', email: '#f0b24a', other: '#9a9aa2' };
+// Запасной визуализатор на обычном canvas: работает там, где нет WebGL.
+// Силовая раскладка без сторонних библиотек; тот же вид, что у Sigma-версии.
+import type { GraphData, GraphNode } from './types';
+import { TYPE_COLORS } from './util';
 
-  function mount(box, data, opts = {}) {
+interface SimNode extends GraphNode { x: number; y: number; vx: number; vy: number }
+interface SimEdge { s: SimNode; t: SimNode }
+export interface CanvasGraphOptions { onOpen?: (node: GraphNode) => void; focus?: string; label?: string }
+export interface CanvasGraphHandle { fit: () => void; destroy: () => void }
+
+const COLORS: Record<string, string> = TYPE_COLORS;
+
+export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: CanvasGraphOptions = {}): CanvasGraphHandle {
     const canvas = document.createElement('canvas');
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Граф связей: инцидентов ' + data.nodes.filter((n) => n.kind === 'incident').length +
-      ', индикаторов ' + data.nodes.filter((n) => n.kind === 'indicator').length);
+    canvas.setAttribute('aria-label', opts.label ?? '');
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.hidden = true;
     box.append(canvas, tip);
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d')!;
 
-    const nodes = data.nodes.map((n, i) => {
+    const nodes: SimNode[] = data.nodes.map((n, i) => {
       const a = i * 2.399963; // золотой угол: ровная стартовая спираль
       const r = 18 * Math.sqrt(i + 1);
       return { ...n, x: Math.cos(a) * r, y: Math.sin(a) * r, vx: 0, vy: 0 };
     });
     const byId = new Map(nodes.map((n) => [n.id, n]));
-    const edges = data.edges.map((e) => ({ s: byId.get(e.source), t: byId.get(e.target) })).filter((e) => e.s && e.t);
-    const near = new Map(nodes.map((n) => [n, new Set()]));
-    for (const e of edges) { near.get(e.s).add(e.t); near.get(e.t).add(e.s); }
+    const edges: SimEdge[] = data.edges
+      .map((e) => ({ s: byId.get(e.source), t: byId.get(e.target) }))
+      .filter((e): e is SimEdge => !!e.s && !!e.t);
+    const near = new Map<SimNode, Set<SimNode>>(nodes.map((n) => [n, new Set<SimNode>()]));
+    for (const e of edges) { near.get(e.s)!.add(e.t); near.get(e.t)!.add(e.s); }
     // На большом графе слабее тянем к центру, иначе всё сжимается в один ком.
     const GRAVITY = 0.012 * Math.min(1, 25 / Math.sqrt(nodes.length || 1));
     placeByGroups();
@@ -33,24 +40,24 @@ const TipGraph = (() => {
     // Группы ищем распространением меток: каждый узел берёт самую частую метку соседей.
     function placeByGroups() {
       if (nodes.length < 30) return;
-      const label = new Map(nodes.map((n, i) => [n, i]));
+      const label = new Map<SimNode, number>(nodes.map((n, i) => [n, i]));
       for (let round = 0; round < 12; round++) {
         let changed = 0;
         for (let i = 0; i < nodes.length; i++) {
           const n = nodes[(i * 7919 + round * 104729) % nodes.length]; // обход в разном порядке
-          const count = new Map();
-          for (const o of near.get(n)) count.set(label.get(o), (count.get(label.get(o)) || 0) + 1);
-          let best = label.get(n), bestCount = 0;
+          const count = new Map<number, number>();
+          for (const o of near.get(n)!) count.set(label.get(o)!, (count.get(label.get(o)!) || 0) + 1);
+          let best = label.get(n)!, bestCount = 0;
           for (const [l, c] of count) if (c > bestCount || (c === bestCount && l < best)) { best = l; bestCount = c; }
           if (best !== label.get(n)) { label.set(n, best); changed++; }
         }
         if (!changed) break;
       }
-      const groups = new Map();
+      const groups = new Map<number, SimNode[]>();
       for (const n of nodes) {
-        const l = label.get(n);
+        const l = label.get(n)!;
         if (!groups.has(l)) groups.set(l, []);
-        groups.get(l).push(n);
+        groups.get(l)!.push(n);
       }
       const sorted = [...groups.values()].sort((a, b) => b.length - a.length);
       let used = 0;
@@ -69,17 +76,17 @@ const TipGraph = (() => {
     let W = 0, H = 0, dpr = 1;
     let view = { x: 0, y: 0, k: 1 };
     let alpha = 1, raf = 0, dead = false;
-    let hover = null, drag = null, pan = null, moved = false;
+    let hover: SimNode | null = null, drag: SimNode | null = null, pan: { x: number; y: number } | null = null, moved = false;
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const radius = (n) => (n.kind === 'incident' ? 7 : 4 + Math.min(6, (n.degree || 1) * 1.5));
-    const shared = (n) => n.kind === 'indicator' && (n.degree || 1) > 1;
+    const radius = (n: SimNode) => (n.kind === 'incident' ? 7 : 4 + Math.min(6, (n.degree || 1) * 1.5));
+    const shared = (n: SimNode) => n.kind === 'indicator' && (n.degree || 1) > 1;
 
     // Отталкивание действует только ближе 300 px, поэтому узлы раскладываются
     // по клеткам 300×300 и сравниваются лишь с соседними клетками, а не все со всеми.
     const CELL = 300;
     function step() {
-      const grid = new Map();
+      const grid = new Map<string, SimNode[]>();
       for (const n of nodes) {
         const key = Math.floor(n.x / CELL) + ':' + Math.floor(n.y / CELL);
         const list = grid.get(key);
@@ -137,7 +144,7 @@ const TipGraph = (() => {
       ctx.textBaseline = 'middle';
       for (const n of nodes) {
         const r = radius(n);
-        const faded = hover && n !== hover && !lit.has(n);
+        const faded = !!hover && n !== hover && !lit!.has(n);
         ctx.globalAlpha = faded ? 0.22 : 1;
         if (n.kind === 'incident') {
           ctx.fillStyle = n.id === opts.focus ? '#ececec' : '#000';
@@ -146,7 +153,7 @@ const TipGraph = (() => {
           ctx.fillRect(n.x - r, n.y - r, r * 2, r * 2);
           ctx.strokeRect(n.x - r, n.y - r, r * 2, r * 2);
         } else {
-          ctx.fillStyle = COLORS[n.type] || COLORS.other;
+          ctx.fillStyle = COLORS[n.type ?? 'other'] || COLORS.other;
           ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 6.2832); ctx.fill();
           if (shared(n)) {
             ctx.strokeStyle = '#ff5f57'; ctx.lineWidth = 1.5 / view.k;
@@ -167,7 +174,7 @@ const TipGraph = (() => {
       if (alpha > 0.02 || drag) { step(); draw(); raf = requestAnimationFrame(loop); }
       else { draw(); raf = 0; }
     }
-    const kick = (a) => { alpha = Math.max(alpha, a); if (!raf && !dead) raf = requestAnimationFrame(loop); };
+    const kick = (a: number) => { alpha = Math.max(alpha, a); if (!raf && !dead) raf = requestAnimationFrame(loop); };
 
     function fit() {
       if (!nodes.length || !W) return;
@@ -190,12 +197,12 @@ const TipGraph = (() => {
     ro.observe(box);
     resize();
 
-    const world = (ev) => {
+    const world = (ev: PointerEvent) => {
       const r = canvas.getBoundingClientRect();
       return { x: (ev.clientX - r.left - W / 2 - view.x) / view.k, y: (ev.clientY - r.top - H / 2 - view.y) / view.k, px: ev.clientX - r.left, py: ev.clientY - r.top };
     };
-    const pick = (p) => {
-      let best = null, bd = 1e9;
+    const pick = (p: { x: number; y: number }) => {
+      let best: SimNode | null = null, bd = 1e9;
       for (const n of nodes) {
         const d = Math.hypot(n.x - p.x, n.y - p.y) - radius(n);
         if (d < 6 / view.k && d < bd) { best = n; bd = d; }
@@ -218,7 +225,7 @@ const TipGraph = (() => {
       if (h !== hover) { hover = h; canvas.style.cursor = h ? 'pointer' : ''; if (!raf) draw(); }
       if (h) {
         tip.hidden = false;
-        tip.textContent = h.kind === 'incident' ? '#' + h.ref + ' · ' + h.label : h.type + ' · ' + h.label + ' · инцидентов: ' + (h.degree || 1);
+        tip.textContent = h.kind === 'incident' ? '#' + h.ref + ' · ' + h.label : h.label + ' · ' + (h.degree || 1);
         tip.style.left = Math.min(p.px + 14, W - 200) + 'px'; tip.style.top = p.py + 14 + 'px';
       } else tip.hidden = true;
     });
@@ -252,6 +259,3 @@ const TipGraph = (() => {
       destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); canvas.remove(); tip.remove(); },
     };
   }
-
-  return { mount, COLORS };
-})();

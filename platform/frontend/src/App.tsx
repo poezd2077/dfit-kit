@@ -1,0 +1,96 @@
+import { lazy, Suspense } from 'react';
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { useAuth } from './auth';
+import { LANGUAGES, setLanguage } from './i18n';
+import { SearchBox } from './SearchBox';
+import { ErrorBoundary, Loading } from './ui';
+import { isAdmin } from './util';
+import { LoginPage } from './pages/Login';
+import { DashboardPage } from './pages/Dashboard';
+import { IncidentsPage } from './pages/Incidents';
+import { IncidentPage } from './pages/Incident';
+import { IndicatorPage } from './pages/Indicator';
+import { RequestsPage } from './pages/Requests';
+import { ServicesPage, UsersPage, AuditPage } from './pages/Admin';
+
+// Граф на весь экран тянет Sigma.js — грузим его только когда он нужен.
+const GraphPage = lazy(() => import('./pages/Graph'));
+
+function LanguageSelect() {
+  const { t, i18n } = useTranslation();
+  return (
+    <select className="lang" aria-label={t('common.language')} value={i18n.language} onChange={(e) => setLanguage(e.target.value)}>
+      {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+    </select>
+  );
+}
+
+function Header() {
+  const { user, logout } = useAuth();
+  const { t } = useTranslation();
+  if (!user) return null;
+  const links: [string, string][] = [
+    ['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')], ['/graph', t('nav.graph')],
+  ];
+  if (isAdmin(user.role)) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
+  return (
+    <header id="top">
+      <Link className="brand" to="/"><span className="mark">◆</span>TIP</Link>
+      <SearchBox />
+      <nav aria-label="Разделы">
+        {links.map(([to, text]) => (
+          <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => (isActive ? 'on' : undefined)}>{text}</NavLink>
+        ))}
+      </nav>
+      <div className="who">
+        <span>{user.username} · {t('role.' + user.role)}</span>
+        <LanguageSelect />
+        <button className="ghost" onClick={() => void logout()}>{t('common.logout')}</button>
+      </div>
+    </header>
+  );
+}
+
+export function App() {
+  const { user, ready } = useAuth();
+  const { pathname } = useLocation();
+  if (!ready) return <main><Loading /></main>;
+  if (!user) {
+    return (
+      <>
+        <div className="lang-corner"><LanguageSelect /></div>
+        <main>
+          <Routes>
+            <Route path="/register" element={<LoginPage mode="register" />} />
+            <Route path="*" element={<LoginPage mode="login" />} />
+          </Routes>
+        </main>
+      </>
+    );
+  }
+  const admin = isAdmin(user.role);
+  return (
+    <>
+      <Header />
+      <main className={pathname === '/graph' ? 'wide' : undefined}>
+        <ErrorBoundary resetKey={pathname}>
+        <Suspense fallback={<Loading />}>
+          <Routes>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/incidents" element={<IncidentsPage />} />
+            <Route path="/incidents/:id" element={<IncidentPage />} />
+            <Route path="/indicator/:type/*" element={<IndicatorPage />} />
+            <Route path="/requests" element={<RequestsPage />} />
+            <Route path="/graph" element={<GraphPage />} />
+            {admin && <Route path="/services" element={<ServicesPage />} />}
+            {admin && <Route path="/users" element={<UsersPage />} />}
+            {admin && <Route path="/audit" element={<AuditPage />} />}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+        </ErrorBoundary>
+      </main>
+    </>
+  );
+}

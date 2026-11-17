@@ -59,7 +59,8 @@ case "$mode" in
   test)
     shift
     psql_db tip -c "DROP DATABASE IF EXISTS tip_test" -c "CREATE DATABASE tip_test"
-    TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"; exit $? ;;
+    TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
+    (cd frontend && { [ -d node_modules ] || npm ci --no-fund --no-audit; } && npm run typecheck && npm test); exit $? ;;
   import-sqlite)
     src="${2:-data/tip.db}"
     [ -f "$src" ] || { echo "Нет файла $src"; exit 1; }
@@ -80,6 +81,12 @@ esac
 
 cargo build --release
 BIN=target/release
+
+# Веб-клиент: собираем, если сборки ещё нет или исходники новее неё.
+if [ ! -d frontend/node_modules ]; then (cd frontend && npm ci --no-fund --no-audit); fi
+if [ ! -f frontend/dist/index.html ] || [ -n "$(find frontend/src frontend/index.html frontend/package.json -newer frontend/dist/index.html -print -quit)" ]; then
+  (cd frontend && npm run build)
+fi
 
 if [ "$mode" = "demo" ]; then
   ensure_db tip_demo

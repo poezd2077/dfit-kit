@@ -52,9 +52,9 @@ async fn main() {
     }
 
     let addr = env::var("TIP_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
-    let web_dir = env::var("TIP_WEB").unwrap_or_else(|_| "web".into());
+    let web_dir = env::var("TIP_WEB").unwrap_or_else(|_| "frontend/dist".into());
     if !Path::new(&web_dir).join("index.html").exists() {
-        eprintln!("[warn] в папке «{web_dir}» нет index.html — запускайте из корня проекта или задайте TIP_WEB");
+        eprintln!("[warn] в папке «{web_dir}» нет index.html — соберите веб-клиент (./run.sh делает это сам) или задайте TIP_WEB");
     }
     let service_token = env::var("TIP_SERVICE_TOKEN").unwrap_or_default();
     if service_token.is_empty() {

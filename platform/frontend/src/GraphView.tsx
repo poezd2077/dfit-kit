@@ -1,0 +1,241 @@
+// Визуализатор на Sigma.js (WebGL): раскладка ForceAtlas2, подсветка соседей, клик открывает страницу.
+// Где WebGL нет или он не запустился, рисует запасной вариант на обычном canvas.
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import Graph from 'graphology';
+import Sigma from 'sigma';
+import type { Settings } from 'sigma/settings';
+import type { NodeDisplayData, PartialButFor } from 'sigma/types';
+import forceAtlas2 from 'graphology-layout-forceatlas2';
+import FA2Layout from 'graphology-layout-forceatlas2/worker';
+import { createNodeBorderProgram } from '@sigma/node-border';
+import { mountCanvasGraph } from './CanvasGraph';
+import type { GraphData, GraphNode, IndicatorType } from './types';
+import { incidentPath, INDICATOR_TYPES, indicatorPath, TYPE_COLORS } from './util';
+
+const MONO = '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
+const FADED = '#1a1a1e';
+const SHARED_RING = '#ff5f57';
+
+interface Props {
+  data: GraphData; size: 'full' | 'mid' | 'small'; focus?: string; tools?: boolean;
+  /** Для проверочной страницы: отдаёт созданный экземпляр Sigma. */
+  onReady?: (renderer: Sigma) => void;
+}
+
+/** Подпись при наведении: тёмная плашка вместо белой по умолчанию. */
+function drawHover(ctx: CanvasRenderingContext2D, data: PartialButFor<NodeDisplayData, 'x' | 'y' | 'size' | 'label' | 'color'>, settings: Settings) {
+  const label = (data as { fullLabel?: string }).fullLabel ?? data.label;
+  if (!label) return;
+  const size = settings.labelSize;
+  ctx.font = `${size}px ${MONO}`;
+  const w = ctx.measureText(label).width;
+  const x = data.x + data.size + 4;
+  const y = data.y - size / 2 - 5;
+  ctx.fillStyle = '#070708';
+  ctx.strokeStyle = '#3a3a40';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.rect(x, y, w + 12, size + 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(label, x + 6, data.y + size / 3);
+}
+
+/** Есть ли в браузере WebGL. Проверяем один раз. */
+let webglChecked: boolean | undefined;
+export function hasWebGL(): boolean {
+  if (webglChecked === undefined) {
+    try {
+      const c = document.createElement('canvas');
+      webglChecked = !!(c.getContext('webgl2') || c.getContext('webgl'));
+    } catch { webglChecked = false; }
+  }
+  return webglChecked;
+}
+
+const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+function build(data: GraphData, focus?: string): Graph {
+  const g = new Graph({ type: 'undirected', multi: false });
+  const total = data.nodes.length;
+  data.nodes.forEach((n, i) => {
+    // Старт по спирали: детерминированно и без наложений.
+    const a = i * 2.399963, r = 10 * Math.sqrt(i + 1);
+    const base = { x: Math.cos(a) * r, y: Math.sin(a) * r, type: 'bordered', kind: n.kind };
+    if (n.kind === 'incident') {
+      const closed = n.status === 'closed';
+      g.addNode(n.id, {
+        ...base, size: total > 600 ? 3 : 5, label: '#' + n.ref, fullLabel: `#${n.ref} · ${short(n.label, 60)}`,
+        color: n.id === focus ? '#ececec' : '#000000', borderColor: closed ? '#6a6a72' : '#ececec', to: incidentPath(n.ref ?? 0),
+      });
+    } else {
+      const type = (n.type ?? 'other') as IndicatorType;
+      const degree = n.degree ?? 1;
+      const color = TYPE_COLORS[type] ?? TYPE_COLORS.other;
+      g.addNode(n.id, {
+        ...base, size: (total > 600 ? 2 : 3) + Math.min(7, degree * (total > 600 ? 0.6 : 1.2)),
+        label: short(n.label, 28), fullLabel: `${short(n.label, 70)} · ${degree}`,
+        color, borderColor: degree > 1 ? SHARED_RING : color, to: indicatorPath(type, n.label),
+        zIndex: n.id === focus ? 2 : degree > 1 ? 1 : 0,
+      });
+    }
+  });
+  for (const e of data.edges) {
+    if (g.hasNode(e.source) && g.hasNode(e.target) && !g.hasEdge(e.source, e.target)) g.addEdge(e.source, e.target);
+  }
+  return g;
+}
+
+export default function GraphView({ data, size, focus, tools, onReady }: Props) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const box = useRef<HTMLDivElement>(null);
+  const fit = useRef<() => void>(() => {});
+  const [engine, setEngine] = useState<'webgl' | 'canvas'>('webgl');
+  const [arranging, setArranging] = useState(false);
+  const go = useRef(navigate);
+  go.current = navigate;
+  const ready = useRef(onReady);
+  ready.current = onReady;
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el || data.nodes.length === 0) return;
+    const label = t('graph.aria', {
+      i: data.nodes.filter((x) => x.kind === 'incident').length,
+      x: data.nodes.filter((x) => x.kind === 'indicator').length,
+    });
+    const open = (n: GraphNode) =>
+      go.current(n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label));
+    const useCanvas = () => {
+      const h = mountCanvasGraph(el, data, { onOpen: open, focus, label });
+      fit.current = h.fit;
+      setEngine('canvas');
+      setArranging(false);
+      return () => h.destroy();
+    };
+    if (!hasWebGL()) return useCanvas();
+
+    let cleanup: () => void = () => {};
+    try {
+      cleanup = startSigma();
+      setEngine('webgl');
+    } catch (e) {
+      // WebGL есть, но не запустился (старый драйвер, потерян контекст) — рисуем на canvas.
+      console.warn('Sigma.js не запустилась, граф рисуется на canvas:', e);
+      el.replaceChildren();
+      return useCanvas();
+    }
+    return cleanup;
+
+    function startSigma(): () => void {
+      const el2 = el as HTMLDivElement;
+      const graph = build(data, focus);
+      const n = graph.order;
+      const settings = {
+        ...forceAtlas2.inferSettings(graph),
+        gravity: n > 600 ? 0.3 : 1,
+        scalingRatio: n > 600 ? 12 : 8,
+        slowDown: 4,
+        barnesHutOptimize: n > 400,
+      };
+      let layout: FA2Layout | null = null;
+      let timer = 0;
+      if (n <= 400) {
+        // Небольшой граф раскладываем сразу, без анимации.
+        forceAtlas2.assign(graph, { iterations: n < 60 ? 300 : 150, settings });
+      }
+
+      const renderer = new Sigma(graph, el2, {
+        defaultNodeType: 'bordered',
+        nodeProgramClasses: {
+          bordered: createNodeBorderProgram({
+            borders: [
+              { size: { value: 0.28 }, color: { attribute: 'borderColor' } },
+              { size: { fill: true }, color: { attribute: 'color' } },
+            ],
+          }),
+        },
+        defaultEdgeColor: '#2e2e33',
+        labelColor: { color: '#9a9aa2' },
+        labelFont: MONO,
+        labelSize: 11,
+        labelRenderedSizeThreshold: n <= 40 ? 0 : n <= 400 ? 7 : 9,
+        defaultDrawNodeHover: drawHover,
+        hideEdgesOnMove: n > 1500,
+        zIndex: true,
+        minCameraRatio: 0.02,
+        maxCameraRatio: 4,
+      });
+      fit.current = () => { void renderer.getCamera().animatedReset(); };
+        ready.current?.(renderer);
+
+      if (n > 400) {
+        // Большой граф раскладывается в фоновом потоке, страница не подвисает.
+        layout = new FA2Layout(graph, { settings });
+        layout.start();
+        setArranging(true);
+        timer = window.setTimeout(() => { layout?.stop(); setArranging(false); }, Math.min(9000, 2500 + n * 2));
+      }
+
+      // Наведение: подсвечиваем узел и его соседей, остальное гасим.
+      let hovered: string | null = null;
+      let neighbors = new Set<string>();
+      renderer.setSetting('nodeReducer', (node, attrs) => {
+        if (!hovered || node === hovered || neighbors.has(node)) return attrs;
+        return { ...attrs, color: FADED, borderColor: FADED, label: '', zIndex: -1 };
+      });
+      renderer.setSetting('edgeReducer', (edge, attrs) => {
+        if (!hovered) return attrs;
+        return graph.hasExtremity(edge, hovered) ? { ...attrs, color: '#8a8a92', zIndex: 1 } : { ...attrs, hidden: true };
+      });
+      renderer.on('enterNode', ({ node }) => {
+        hovered = node; neighbors = new Set(graph.neighbors(node));
+        el2.style.cursor = 'pointer';
+        renderer.refresh({ skipIndexation: true });
+      });
+      renderer.on('leaveNode', () => {
+        hovered = null; neighbors = new Set();
+        el2.style.cursor = '';
+        renderer.refresh({ skipIndexation: true });
+      });
+      renderer.on('clickNode', ({ node }) => go.current(graph.getNodeAttribute(node, 'to') as string));
+
+
+      return () => {
+        window.clearTimeout(timer);
+        layout?.kill();
+        renderer.kill();
+      };
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, focus]);
+
+  if (data.nodes.length === 0) {
+    return <div className={'viz ' + size}><div className="blank">{t('graph.empty')}</div></div>;
+  }
+  const incidents = data.nodes.filter((x) => x.kind === 'incident').length;
+  return (
+    <div className={'viz ' + size}>
+      <div className="sigma" ref={box} role={engine === 'webgl' ? 'img' : undefined}
+        aria-label={engine === 'webgl' ? t('graph.aria', { i: incidents, x: data.nodes.length - incidents }) : undefined} />
+      <div className="hint">
+        {t('graph.hint')}{tools && <> · {t('graph.nodes', { n: data.nodes.length, e: data.edges.length })}</>}
+        {arranging && <> · <span className="busy">{t('graph.layout')}</span></>}
+      </div>
+      <div className="legend">
+        <span><i className="sq" />{t('graph.incident')}</span>
+        {INDICATOR_TYPES.map((k) => <span key={k}><i style={{ background: TYPE_COLORS[k] }} />{t('type.' + k).toLowerCase()}</span>)}
+        <span><i style={{ background: 'transparent', border: `1px solid ${SHARED_RING}` }} />{t('graph.sharedNode')}</span>
+      </div>
+      {tools && (
+        <div className="tools">
+          <button className="ghost" onClick={() => fit.current()}>{t('graph.fit')}</button>
+        </div>
+      )}
+    </div>
+  );
+}

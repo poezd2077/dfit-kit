@@ -1,0 +1,124 @@
+import { useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { get, patch, post } from '../api';
+import { useAuth } from '../auth';
+import { useToast } from '../toast';
+import type { AuditEntry, Role, Service, User } from '../types';
+import { Dash, Empty, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
+
+const ROLES: Role[] = ['admin', 'investigator', 'user'];
+
+export function ServicesPage() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data, error } = useQuery({ queryKey: ['services'], queryFn: () => get<{ services: Service[] }>('/services'), refetchInterval: 10_000 });
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  if (error) return <ErrorPanel error={error} />;
+  if (!data) return <Loading />;
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await post('/services', { name, url });
+      setName(''); setUrl('');
+      await qc.invalidateQueries();
+    } catch (err) { toast.error(err); }
+  };
+  return (
+    <div>
+      <PageHead title={t('svcs.title')} />
+      <div className="grid">
+        <Panel title={t('svcs.list')}>
+          {data.services.length ? (
+            <Table heads={[t('svcs.service'), t('svcs.address'), 'API', t('common.state'), t('svcs.registered')]}>
+              {data.services.map((s) => (
+                <tr key={s.id}>
+                  <td><span className={'dot ' + s.status} />{s.name}</td>
+                  <td className="mono">{s.url}</td>
+                  <td className="mono dim">{s.api_version}</td>
+                  <td><ServiceTag status={s.status} /></td>
+                  <td className="mono dim">{s.registered_at}</td>
+                </tr>
+              ))}
+            </Table>
+          ) : <Empty>{t('svcs.empty')}</Empty>}
+        </Panel>
+        <p className="note">{t('svcs.note')}</p>
+        <Panel title={t('svcs.manual')} flush={false}>
+          <form onSubmit={add}>
+            <div className="row">
+              <div><label htmlFor="sn">{t('svcs.name')}</label><input id="sn" placeholder="graph-service" required value={name} onChange={(e) => setName(e.target.value)} /></div>
+              <div><label htmlFor="su">{t('svcs.address')}</label><input id="su" placeholder="http://127.0.0.1:8103" required value={url} onChange={(e) => setUrl(e.target.value)} /></div>
+              <button className="fit">{t('common.add')}</button>
+            </div>
+          </form>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+export function UsersPage() {
+  const { t } = useTranslation();
+  const { user: me } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data, error } = useQuery({ queryKey: ['users'], queryFn: () => get<{ users: User[] }>('/users') });
+  if (error) return <ErrorPanel error={error} />;
+  if (!data) return <Loading />;
+  const change = async (u: User, role: Role) => {
+    try {
+      await patch('/users/' + u.id, { role });
+      toast.show(`${u.username}: ${t('role.' + role)}`);
+    } catch (e) { toast.error(e); }
+    await qc.invalidateQueries({ queryKey: ['users'] });
+  };
+  return (
+    <div>
+      <PageHead title={t('users.title')} extra={<span className="dim mono">{data.users.length}</span>} />
+      <Panel title={t('users.accounts')}>
+        <Table heads={['#', t('auth.username'), t('auth.email'), t('users.roleCol'), t('common.created')]}>
+          {data.users.map((u) => (
+            <tr key={u.id}>
+              <td className="mono dim">{u.id}</td>
+              <td>{u.username}{u.id === me?.id && <span className="dim"> {t('users.you')}</span>}</td>
+              <td className="mono wrap">{u.email ?? <Dash />}</td>
+              <td style={{ minWidth: 170 }}>
+                <select aria-label={t('users.roleFor', { name: u.username })} disabled={u.id === me?.id} value={u.role}
+                  onChange={(e) => void change(u, e.target.value as Role)}>
+                  {ROLES.map((r) => <option key={r} value={r}>{t('role.' + r)}</option>)}
+                </select>
+              </td>
+              <td className="mono dim">{u.created_at}</td>
+            </tr>
+          ))}
+        </Table>
+      </Panel>
+      <p className="note">{t('users.note')}</p>
+    </div>
+  );
+}
+
+export function AuditPage() {
+  const { t } = useTranslation();
+  const { data, error } = useQuery({ queryKey: ['audit'], queryFn: () => get<{ entries: AuditEntry[] }>('/audit') });
+  if (error) return <ErrorPanel error={error} />;
+  if (!data) return <Loading />;
+  return (
+    <div>
+      <PageHead title={t('audit.title')} extra={<span className="dim mono">{t('audit.last')}</span>} />
+      <Panel title={t('audit.events')}>
+        <Table heads={[t('audit.time'), t('audit.user'), t('audit.action'), t('audit.details')]}>
+          {data.entries.map((e) => (
+            <tr key={e.id}>
+              <td className="mono dim">{e.created_at}</td><td>{e.user}</td>
+              <td className="mono">{e.action}</td><td className="wrap">{e.details}</td>
+            </tr>
+          ))}
+        </Table>
+      </Panel>
+    </div>
+  );
+}

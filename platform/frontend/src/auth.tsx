@@ -1,0 +1,68 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { get, getToken, post, setToken, setUnauthorizedHandler } from './api';
+import { useToast } from './toast';
+import type { User } from './types';
+
+interface Auth {
+  user: User | null;
+  ready: boolean;
+  login: (username: string, password: string) => Promise<void>;
+  register: (username: string, email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+}
+const Ctx = createContext<Auth | null>(null);
+export function useAuth(): Auth {
+  const v = useContext(Ctx);
+  if (!v) throw new Error('useAuth вне AuthProvider');
+  return v;
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
+  const [ready, setReady] = useState(false);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { t } = useTranslation();
+
+  const drop = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    qc.clear();
+  }, [qc]);
+
+  // Сессия истекла посреди работы: выходим и говорим об этом.
+  useEffect(() => {
+    setUnauthorizedHandler(() => { drop(); toast.show(t('common.sessionExpired'), true); });
+  }, [drop, toast, t]);
+
+  // При открытии страницы восстанавливаем вход по сохранённому токену.
+  useEffect(() => {
+    if (!getToken()) { setReady(true); return; }
+    get<{ user: User }>('/me')
+      .then((r) => setUser(r.user))
+      .catch(() => setToken(null))
+      .finally(() => setReady(true));
+  }, []);
+
+  const login = useCallback(async (username: string, password: string) => {
+    const r = await post<{ token: string }>('/auth/login', { username, password });
+    setToken(r.token);
+    const me = await get<{ user: User }>('/me');
+    qc.clear();
+    setUser(me.user);
+  }, [qc]);
+
+  const register = useCallback(async (username: string, email: string, password: string) => {
+    await post('/auth/register', { username, email, password });
+    await login(username, password);
+  }, [login]);
+
+  const logout = useCallback(async () => {
+    try { await post('/auth/logout'); } catch { /* выходим в любом случае */ }
+    drop();
+  }, [drop]);
+
+  return <Ctx.Provider value={{ user, ready, login, register, logout }}>{children}</Ctx.Provider>;
+}

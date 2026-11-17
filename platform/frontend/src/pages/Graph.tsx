@@ -1,0 +1,19 @@
+import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { get } from '../api';
+import GraphView from '../GraphView';
+import type { GraphData } from '../types';
+import { ErrorPanel, Loading } from '../ui';
+
+export default function GraphPage() {
+  const { t } = useTranslation();
+  const { data, error } = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
+  if (error) return <ErrorPanel error={error} />;
+  if (!data) return <div className="viz full"><Loading /></div>;
+  return (
+    <div className="graph-page">
+      <GraphView data={data} size="full" tools />
+      {data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
+    </div>
+  );
+}
