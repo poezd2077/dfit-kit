@@ -286,7 +286,7 @@ def main():
     status, r = call("GET", "/incidents", token=admin)
     if r.get("incidents") and not args.admin:  # в рабочую базу добавляем к тому, что есть
         print("В базе уже есть инциденты (%d) — тестовые данные не добавлены." % len(r["incidents"]))
-        print("Чтобы сгенерировать заново: удалите data/demo.db и запустите ./run.sh demo")
+        print("Чтобы сгенерировать заново: ./run.sh demo-reset, затем ./run.sh demo")
         return
 
     _, users = call("GET", "/users", token=admin)

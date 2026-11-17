@@ -2,14 +2,24 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-fn app() -> Router {
-    let conn = Connection::open_in_memory().unwrap();
-    tip_core::init_db(&conn).unwrap();
-    tip_core::build_app(tip_core::AppState::new(conn, "test-token".into()), "web")
+/// Каждый тест получает свою схему в тестовой базе PostgreSQL, поэтому тесты
+/// не мешают друг другу. Адрес базы — в TIP_TEST_DATABASE_URL (его задаёт ./run.sh test).
+async fn state() -> tip_core::AppState {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let url = std::env::var("TIP_TEST_DATABASE_URL")
+        .expect("нужен TIP_TEST_DATABASE_URL — запускайте тесты через ./run.sh test");
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let schema = format!("t{}_{}", std::process::id(), n);
+    let db = tip_core::connect(&url, Some(&schema)).await.expect("нет связи с тестовой базой");
+    tip_core::init_db(&db).await.expect("не удалось создать таблицы");
+    tip_core::AppState::new(db, "test-token".into())
+}
+
+async fn app() -> Router {
+    tip_core::build_app(state().await, "web")
 }
 
 async fn call(app: &Router, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
@@ -39,7 +49,7 @@ async fn signup(app: &Router, name: &str) -> String {
 
 #[tokio::test]
 async fn first_user_is_admin_then_plain_user() {
-    let app = app();
+    let app = app().await;
     let admin = signup(&app, "admin").await;
     let analyst = signup(&app, "analyst").await;
     let (_, v) = call(&app, "GET", "/api/v1/me", Some(&admin), None).await;
@@ -56,7 +66,7 @@ async fn first_user_is_admin_then_plain_user() {
 
 #[tokio::test]
 async fn auth_is_required_and_errors_are_uniform() {
-    let app = app();
+    let app = app().await;
     let (s, v) = call(&app, "GET", "/api/v1/incidents", None, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(v["success"], false);
@@ -77,7 +87,7 @@ async fn auth_is_required_and_errors_are_uniform() {
 
 #[tokio::test]
 async fn incidents_sharing_an_indicator_are_linked() {
-    let app = app();
+    let app = app().await;
     let t = signup(&app, "admin").await;
     let a = json!({ "title": "Звонок из «банка»", "indicators": [
         { "type": "phone", "value": "8 777 123 45 67" },
@@ -114,7 +124,7 @@ async fn incidents_sharing_an_indicator_are_linked() {
 
 #[tokio::test]
 async fn logout_kills_the_session() {
-    let app = app();
+    let app = app().await;
     let t = signup(&app, "admin").await;
     let (s, _) = call(&app, "POST", "/api/v1/auth/logout", Some(&t), None).await;
     assert_eq!(s, StatusCode::OK);
@@ -154,7 +164,7 @@ async fn register_service(app: &Router, token: &str, url: &str) -> StatusCode {
 
 #[tokio::test]
 async fn core_uses_search_service_and_falls_back_without_it() {
-    let app = app();
+    let app = app().await;
     let t = signup(&app, "admin").await;
     for (title, domain) in [("Первый", "examp1e.kz"), ("Второй", "example.kz")] {
         let body = json!({ "title": title, "indicators": [{ "type": "domain", "value": domain }] });
@@ -188,7 +198,7 @@ async fn core_uses_search_service_and_falls_back_without_it() {
 
 #[tokio::test]
 async fn dashboard_search_indicator_page_and_graph() {
-    let app = app();
+    let app = app().await;
     let t = signup(&app, "admin").await;
     for (title, inds) in [
         ("Звонок из банка", json!([{ "type": "phone", "value": "8 777 123 45 67" }, { "type": "domain", "value": "example.kz" }])),
@@ -240,7 +250,7 @@ async fn three_roles(app: &Router) -> (String, String, String) {
 
 #[tokio::test]
 async fn plain_user_can_only_view_and_submit_requests() {
-    let app = app();
+    let app = app().await;
     let (admin, _inv, citizen) = three_roles(&app).await;
     let inc = json!({ "title": "Инцидент", "indicators": [{ "type": "phone", "value": "+77001112233" }] });
     let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&admin), Some(inc.clone())).await;
@@ -290,7 +300,7 @@ async fn plain_user_can_only_view_and_submit_requests() {
 
 #[tokio::test]
 async fn investigator_runs_incidents_and_reviews_requests() {
-    let app = app();
+    let app = app().await;
     let (admin, inv, citizen) = three_roles(&app).await;
     let (_, v) = call(&app, "GET", "/api/v1/me", Some(&inv), None).await;
     assert_eq!(v["user"]["role"], "investigator");
@@ -368,10 +378,7 @@ async fn investigator_runs_incidents_and_reviews_requests() {
 
 #[tokio::test]
 async fn admin_is_chosen_by_configured_email() {
-    let conn = Connection::open_in_memory().unwrap();
-    tip_core::init_db(&conn).unwrap();
-    let state = tip_core::AppState::new(conn, "test-token".into()).with_admin_email(Some("Boss@Tip.Test ".into()));
-    let app = tip_core::build_app(state, "web");
+    let app = tip_core::build_app(state().await.with_admin_email(Some("Boss@Tip.Test ".into())), "web");
 
     // Первый зарегистрированный с другой почтой — обычный пользователь.
     let first = signup(&app, "early").await;
@@ -395,46 +402,41 @@ async fn admin_is_chosen_by_configured_email() {
     assert_eq!(v["user"]["username"], "owner");
 }
 
-#[test]
-fn old_database_is_upgraded_and_admin_gets_email() {
-    let conn = Connection::open_in_memory().unwrap();
-    // База в том виде, в каком её создавала первая версия ядра.
-    conn.execute_batch(
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
-                             role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
-         CREATE TABLE incidents (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-                                 status TEXT NOT NULL DEFAULT 'open', created_by INTEGER NOT NULL,
-                                 created_at TEXT NOT NULL DEFAULT (datetime('now')));
-         INSERT INTO users (username, password_hash, role) VALUES ('owner', 'x', 'admin'), ('old', 'x', 'analyst');",
-    )
-    .unwrap();
-    tip_core::init_db(&conn).unwrap();
-    tip_core::init_db(&conn).unwrap(); // повторный запуск ничего не ломает
-    let role: String = conn.query_row("SELECT role FROM users WHERE username = 'old'", [], |r| r.get(0)).unwrap();
-    assert_eq!(role, "investigator");
+#[tokio::test]
+async fn password_reset_changes_login_and_closes_sessions() {
+    let url = std::env::var("TIP_TEST_DATABASE_URL").unwrap();
+    let schema = format!("pw{}", std::process::id());
+    let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
+    tip_core::init_db(&db).await.unwrap();
+    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "web");
+    let old_token = signup(&app, "owner").await;
 
-    assert!(tip_core::claim_admin_email(&conn, "Boss@Tip.Test").unwrap());
-    let email: String = conn.query_row("SELECT email FROM users WHERE username = 'owner'", [], |r| r.get(0)).unwrap();
-    assert_eq!(email, "boss@tip.test");
-    assert!(!tip_core::claim_admin_email(&conn, "boss@tip.test").unwrap());
+    assert!(tip_core::set_password(&db, "nobody", "new-password-1").await.is_err());
+    assert!(tip_core::set_password(&db, "owner", "short").await.is_err());
+    assert_eq!(tip_core::set_password(&db, "OWNER@tip.test", "new-password-1").await.unwrap(), "owner");
+
+    // Старая сессия закрыта, старый пароль не подходит, новый подходит.
+    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&old_token), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({ "username": "owner", "password": "test-password-1" }))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({ "username": "owner", "password": "new-password-1" }))).await;
+    assert_eq!(s, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn password_can_be_reset_from_command_line() {
-    let conn = Connection::open_in_memory().unwrap();
-    tip_core::init_db(&conn).unwrap();
-    let app = tip_core::build_app(tip_core::AppState::new(conn, "test-token".into()), "web");
-    let old_token = signup(&app, "owner").await;
-    // Тот же код, что у команды `tip-core set-password`, но через отдельное соединение нельзя
-    // (база в памяти), поэтому проверяем функцию на второй базе с той же схемой.
-    let db = Connection::open_in_memory().unwrap();
-    tip_core::init_db(&db).unwrap();
-    db.execute("INSERT INTO users (username, email, password_hash, role) VALUES ('owner', 'owner@tip.test', 'x', 'admin')", []).unwrap();
-    assert!(tip_core::set_password(&db, "nobody", "new-password-1").is_err());
-    assert!(tip_core::set_password(&db, "owner", "short").is_err());
-    assert_eq!(tip_core::set_password(&db, "OWNER@tip.test", "new-password-1").unwrap(), "owner");
-    let hash: String = db.query_row("SELECT password_hash FROM users", [], |r| r.get(0)).unwrap();
-    assert!(hash.starts_with("$argon2"));
-    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&old_token), None).await;
-    assert_eq!(s, StatusCode::OK);
+async fn admin_email_is_claimed_by_the_only_admin_without_email() {
+    let url = std::env::var("TIP_TEST_DATABASE_URL").unwrap();
+    let schema = format!("claim{}", std::process::id());
+    let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
+    tip_core::init_db(&db).await.unwrap();
+    tip_core::init_db(&db).await.unwrap(); // повторный запуск миграций ничего не ломает
+    sqlx::query("INSERT INTO users (username, password_hash, role) VALUES ('owner', 'x', 'admin')")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(tip_core::claim_admin_email(&db, "Boss@Tip.Test").await.unwrap());
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE username = 'owner'").fetch_one(&db).await.unwrap();
+    assert_eq!(email, "boss@tip.test");
+    assert!(!tip_core::claim_admin_email(&db, "boss@tip.test").await.unwrap());
 }

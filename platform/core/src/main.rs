@@ -1,13 +1,39 @@
 use std::env;
 use std::path::Path;
 
-use rusqlite::Connection;
+fn database_url() -> String {
+    env::var("TIP_DATABASE_URL").unwrap_or_else(|_| {
+        eprintln!("Не задан TIP_DATABASE_URL (например postgres://tip:пароль@127.0.0.1:5433/tip). Запускайте через ./run.sh");
+        std::process::exit(2);
+    })
+}
+
+/// Адрес базы без пароля — для вывода на экран.
+fn safe_url(url: &str) -> String {
+    match (url.find("://"), url.rfind('@')) {
+        (Some(a), Some(b)) if b > a => format!("{}://…@{}", &url[..a], &url[b + 1..]),
+        _ => url.to_string(),
+    }
+}
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = env::args().collect();
+    let url = database_url();
+    let db = tip_core::connect(&url, None).await.unwrap_or_else(|e| {
+        eprintln!("Не удалось подключиться к базе {}: {e}", safe_url(&url));
+        std::process::exit(1);
+    });
+    tip_core::init_db(&db).await.expect("не удалось подготовить таблицы");
+
+    // tip-core migrate — только создать или обновить таблицы и выйти.
+    if args.get(1).map(String::as_str) == Some("migrate") {
+        println!("Таблицы готовы: {}", safe_url(&url));
+        return;
+    }
+
     // tip-core set-password <логин или почта> — новый пароль читается из stdin,
     // чтобы не оставаться в истории команд.
-    let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("set-password") {
         let Some(login) = args.get(2) else {
             eprintln!("Использование: tip-core set-password <логин или почта>  (пароль — со стандартного ввода)");
@@ -15,11 +41,8 @@ async fn main() {
         };
         let mut password = String::new();
         std::io::stdin().read_line(&mut password).expect("не удалось прочитать пароль");
-        let db_path = env::var("TIP_DB").unwrap_or_else(|_| "data/tip.db".into());
-        let conn = Connection::open(&db_path).expect("не удалось открыть базу");
-        tip_core::init_db(&conn).expect("не удалось подготовить базу");
-        match tip_core::set_password(&conn, login, password.trim_end_matches(['\r', '\n'])) {
-            Ok(name) => println!("Пароль для «{name}» изменён (база: {db_path}). Все её сессии закрыты."),
+        match tip_core::set_password(&db, login, password.trim_end_matches(['\r', '\n'])).await {
+            Ok(name) => println!("Пароль для «{name}» изменён. Все её сессии закрыты."),
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -27,21 +50,12 @@ async fn main() {
         }
         return;
     }
-    let addr = env::var("TIP_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
-    let db_path = env::var("TIP_DB").unwrap_or_else(|_| "data/tip.db".into());
-    let web_dir = env::var("TIP_WEB").unwrap_or_else(|_| "web".into());
 
-    if let Some(dir) = Path::new(&db_path).parent() {
-        if !dir.as_os_str().is_empty() {
-            std::fs::create_dir_all(dir).expect("не удалось создать папку для базы");
-        }
-    }
-    let conn = Connection::open(&db_path).expect("не удалось открыть базу");
-    tip_core::init_db(&conn).expect("не удалось создать таблицы");
+    let addr = env::var("TIP_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let web_dir = env::var("TIP_WEB").unwrap_or_else(|_| "web".into());
     if !Path::new(&web_dir).join("index.html").exists() {
         eprintln!("[warn] в папке «{web_dir}» нет index.html — запускайте из корня проекта или задайте TIP_WEB");
     }
-
     let service_token = env::var("TIP_SERVICE_TOKEN").unwrap_or_default();
     if service_token.is_empty() {
         eprintln!("[warn] TIP_SERVICE_TOKEN не задан — микросервисы не смогут подключиться");
@@ -49,17 +63,17 @@ async fn main() {
     let admin_email = env::var("TIP_ADMIN_EMAIL").ok().filter(|e| !e.trim().is_empty());
     match &admin_email {
         Some(email) => {
-            if tip_core::claim_admin_email(&conn, email).expect("не удалось записать почту администратора") {
+            if tip_core::claim_admin_email(&db, email).await.expect("не удалось записать почту администратора") {
                 println!("почта администратора записана существующей учётной записи admin");
             }
         }
         None => eprintln!("[warn] TIP_ADMIN_EMAIL не задан — администратором станет первый зарегистрированный"),
     }
-    let state = tip_core::AppState::new(conn, service_token).with_admin_email(admin_email);
+    let state = tip_core::AppState::new(db, service_token).with_admin_email(admin_email);
     tokio::spawn(tip_core::health_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");
-    println!("tip-core запущен: http://{addr}  (база: {db_path}, веб: {web_dir})");
+    println!("tip-core запущен: http://{addr}  (база: {}, веб: {web_dir})", safe_url(&url));
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

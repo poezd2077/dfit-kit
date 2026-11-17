@@ -92,7 +92,10 @@ pub async fn serve(name: &'static str, default_addr: &str, api: Router) {
     let core_url = env::var("TIP_CORE_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");
     println!("{name} запущен: http://{addr}");
-    tokio::spawn(register_loop(name, format!("http://{addr}"), core_url, token.clone()));
+    // Адрес, по которому ядро достучится до сервиса. В контейнере он отличается
+    // от адреса, который сервис слушает (0.0.0.0), поэтому задаётся отдельно.
+    let own_url = env::var("SERVICE_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    tokio::spawn(register_loop(name, own_url, core_url, token.clone()));
     axum::serve(listener, app(name, token, api))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

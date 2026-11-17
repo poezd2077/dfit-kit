@@ -1,8 +1,9 @@
 //! Ядро Threat Intelligence Platform: веб-сервер, API /api/v1, пользователи,
-//! инциденты, реестр сервисов и журнал действий. База SQLite принадлежит только ядру.
+//! инциденты, заявки, реестр сервисов и журнал действий.
+//! База PostgreSQL принадлежит только ядру.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -14,11 +15,12 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::Connection as _;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 use tower_http::timeout::TimeoutLayer;
@@ -34,9 +36,15 @@ const INDICATOR_TYPES: [&str; 5] = ["phone", "domain", "url", "email", "other"];
 /// ведёт инциденты и рассматривает заявки; user — смотрит и подаёт заявки.
 const ROLES: [&str; 3] = ["admin", "investigator", "user"];
 
+/// Время из базы в виде строки «2026-11-15 12:20:46» (UTC).
+fn ts(column: &str) -> String {
+    format!("to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')")
+}
+const NOW_EPOCH: &str = "extract(epoch from now())::bigint";
+
 #[derive(Clone)]
 pub struct AppState {
-    db: Arc<Mutex<Connection>>,
+    db: PgPool,
     http: reqwest::Client,
     /// Общий токен ядра и сервисов. Пустой — внутреннее API закрыто.
     service_token: Arc<String>,
@@ -46,17 +54,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(conn: Connection, service_token: String) -> Self {
+    pub fn new(db: PgPool, service_token: String) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
             .expect("HTTP-клиент");
-        Self {
-            db: Arc::new(Mutex::new(conn)),
-            http,
-            service_token: Arc::new(service_token),
-            admin_email: Arc::new(None),
-        }
+        Self { db, http, service_token: Arc::new(service_token), admin_email: Arc::new(None) }
     }
 
     pub fn with_admin_email(mut self, email: Option<String>) -> Self {
@@ -103,8 +106,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<rusqlite::Error> for ApiError {
-    fn from(e: rusqlite::Error) -> Self {
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
         eprintln!("[db] {e}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Внутренняя ошибка")
     }
@@ -138,135 +141,106 @@ where
 
 // ---------- база ----------
 
-pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         CREATE TABLE IF NOT EXISTS users (
-             id INTEGER PRIMARY KEY,
-             username TEXT NOT NULL UNIQUE,
-             password_hash TEXT NOT NULL,
-             role TEXT NOT NULL,
-             created_at TEXT NOT NULL DEFAULT (datetime('now'))
-         );
-         CREATE TABLE IF NOT EXISTS sessions (
-             token_hash TEXT PRIMARY KEY,
-             user_id INTEGER NOT NULL REFERENCES users(id),
-             expires_at INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS incidents (
-             id INTEGER PRIMARY KEY,
-             title TEXT NOT NULL,
-             description TEXT NOT NULL DEFAULT '',
-             status TEXT NOT NULL DEFAULT 'open',
-             created_by INTEGER NOT NULL REFERENCES users(id),
-             created_at TEXT NOT NULL DEFAULT (datetime('now'))
-         );
-         CREATE TABLE IF NOT EXISTS indicators (
-             id INTEGER PRIMARY KEY,
-             incident_id INTEGER NOT NULL REFERENCES incidents(id),
-             type TEXT NOT NULL,
-             value TEXT NOT NULL,
-             hash TEXT NOT NULL,
-             UNIQUE (incident_id, type, value)
-         );
-         CREATE INDEX IF NOT EXISTS idx_indicators_value ON indicators(type, value);
-         CREATE TABLE IF NOT EXISTS services (
-             id INTEGER PRIMARY KEY,
-             name TEXT NOT NULL UNIQUE,
-             url TEXT NOT NULL,
-             api_version TEXT NOT NULL DEFAULT 'v1',
-             status TEXT NOT NULL DEFAULT 'unknown',
-             registered_at TEXT NOT NULL DEFAULT (datetime('now'))
-         );
-         CREATE TABLE IF NOT EXISTS audit_log (
-             id INTEGER PRIMARY KEY,
-             user_id INTEGER,
-             action TEXT NOT NULL,
-             details TEXT NOT NULL DEFAULT '',
-             created_at TEXT NOT NULL DEFAULT (datetime('now'))
-         );
-         CREATE TABLE IF NOT EXISTS requests (
-             id INTEGER PRIMARY KEY,
-             title TEXT NOT NULL,
-             description TEXT NOT NULL DEFAULT '',
-             indicators TEXT NOT NULL DEFAULT '[]',
-             status TEXT NOT NULL DEFAULT 'pending',
-             created_by INTEGER NOT NULL REFERENCES users(id),
-             created_at TEXT NOT NULL DEFAULT (datetime('now')),
-             reviewed_by INTEGER REFERENCES users(id),
-             reviewed_at TEXT,
-             incident_id INTEGER,
-             comment TEXT NOT NULL DEFAULT ''
-         );",
-    )?;
-    // Обновление старых баз: новые столбцы и новое имя роли.
-    add_column(conn, "users", "email", "TEXT")?;
-    add_column(conn, "incidents", "request_id", "INTEGER")?;
-    conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL;
-         UPDATE users SET role = 'investigator' WHERE role = 'analyst';",
-    )
-}
-
-fn add_column(conn: &Connection, table: &str, column: &str, kind: &str) -> rusqlite::Result<()> {
-    let exists: bool = conn
-        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
-        .exists([column])?;
-    if !exists {
-        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+/// Подключение к PostgreSQL. `schema` — отдельная схема внутри базы:
+/// нужна тестам, чтобы каждый работал со своими таблицами.
+pub async fn connect(url: &str, schema: Option<&str>) -> Result<PgPool, sqlx::Error> {
+    let schema = schema.map(str::to_owned);
+    if let Some(s) = &schema {
+        let mut conn = PgConnection::connect(url).await?;
+        sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{s}\"")).execute(&mut conn).await?;
+        conn.close().await?;
     }
-    Ok(())
+    PgPoolOptions::new()
+        .max_connections(10)
+        .acquire_timeout(Duration::from_secs(5))
+        .after_connect(move |conn, _| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                if let Some(s) = schema {
+                    sqlx::query(&format!("SET search_path TO \"{s}\"")).execute(&mut *conn).await?;
+                }
+                Ok(())
+            })
+        })
+        .connect(url)
+        .await
 }
 
-/// Для базы, созданной до появления почты: если почта администратора ещё никому
-/// не принадлежит, а админ без почты ровно один — записываем её ему.
+/// Создаёт и обновляет таблицы (миграции из core/migrations).
+pub async fn init_db(db: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!("./migrations").run(db).await
+}
+
 /// Новый пароль для учётной записи (по логину или почте). Все её сессии
 /// закрываются. Возвращает логин или текст ошибки.
-pub fn set_password(conn: &Connection, login: &str, password: &str) -> Result<String, String> {
+pub async fn set_password(db: &PgPool, login: &str, password: &str) -> Result<String, String> {
     if password.chars().count() < 8 {
         return Err("Пароль: не короче 8 символов".into());
     }
-    let row: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT id, username FROM users WHERE username = ?1 OR email = lower(?1)",
-            [login.trim()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
+    let mut c = db.acquire().await.map_err(|e| e.to_string())?;
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, username FROM users WHERE username = $1 OR email = lower($1)")
+            .bind(login.trim())
+            .fetch_optional(&mut *c)
+            .await
+            .map_err(|e| e.to_string())?;
     let (id, username) = row.ok_or_else(|| format!("Учётная запись «{}» не найдена", login.trim()))?;
-    let salt = SaltString::generate(&mut OsRng);
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|e| e.to_string())?
-        .to_string();
-    conn.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, id])
+    let hash = hash_password(password).map_err(|_| "Не удалось посчитать хеш пароля".to_string())?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(hash)
+        .bind(id)
+        .execute(&mut *c)
+        .await
         .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM sessions WHERE user_id = ?1", [id]).map_err(|e| e.to_string())?;
-    audit(conn, None, "user.password_reset", &username);
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *c)
+        .await
+        .map_err(|e| e.to_string())?;
+    audit(&mut c, None, "user.password_reset", &username).await;
     Ok(username)
 }
 
-pub fn claim_admin_email(conn: &Connection, email: &str) -> rusqlite::Result<bool> {
+/// Для перенесённой базы: если почта администратора ещё никому не принадлежит,
+/// а админ без почты ровно один — записываем её ему.
+pub async fn claim_admin_email(db: &PgPool, email: &str) -> Result<bool, sqlx::Error> {
     let email = email.trim().to_lowercase();
     if email.is_empty() {
         return Ok(false);
     }
-    let taken: bool = conn.prepare("SELECT 1 FROM users WHERE email = ?1")?.exists([&email])?;
-    let admins: i64 =
-        conn.query_row("SELECT COUNT(*) FROM users WHERE role = 'admin' AND email IS NULL", [], |r| r.get(0))?;
-    if taken || admins != 1 {
+    let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_one(db)
+        .await?;
+    let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'admin' AND email IS NULL")
+        .fetch_one(db)
+        .await?;
+    if taken > 0 || admins != 1 {
         return Ok(false);
     }
-    conn.execute("UPDATE users SET email = ?1 WHERE role = 'admin' AND email IS NULL", [&email])?;
+    sqlx::query("UPDATE users SET email = $1 WHERE role = 'admin' AND email IS NULL")
+        .bind(&email)
+        .execute(db)
+        .await?;
     Ok(true)
 }
 
-fn audit(db: &Connection, user_id: Option<i64>, action: &str, details: &str) {
-    if let Err(e) = db.execute(
-        "INSERT INTO audit_log (user_id, action, details) VALUES (?1, ?2, ?3)",
-        params![user_id, action, details],
-    ) {
+fn hash_password(password: &str) -> Result<String, ApiError> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Внутренняя ошибка"))
+}
+
+async fn audit(c: &mut PgConnection, user_id: Option<i64>, action: &str, details: &str) {
+    let res = sqlx::query("INSERT INTO audit_log (user_id, action, details) VALUES ($1, $2, $3)")
+        .bind(user_id)
+        .bind(action)
+        .bind(details)
+        .execute(&mut *c)
+        .await;
+    if let Err(e) = res {
         eprintln!("[audit] {e}");
     }
 }
@@ -342,33 +316,42 @@ fn prepare(inds: &[IndicatorIn]) -> Result<Vec<(String, String)>, ApiError> {
         .collect()
 }
 
-fn insert_indicator(db: &Connection, incident_id: i64, kind: &str, value: &str, hash: &str) -> Result<(), ApiError> {
-    db.execute(
-        "INSERT OR IGNORE INTO indicators (incident_id, type, value, hash) VALUES (?1, ?2, ?3, ?4)",
-        params![incident_id, kind, value, hash],
-    )?;
+async fn insert_indicator(
+    c: &mut PgConnection,
+    incident_id: i64,
+    kind: &str,
+    value: &str,
+    hash: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO indicators (incident_id, type, value, hash) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (incident_id, type, value) DO NOTHING",
+    )
+    .bind(incident_id)
+    .bind(kind)
+    .bind(value)
+    .bind(hash)
+    .execute(&mut *c)
+    .await?;
     Ok(())
 }
 
 // ---------- вызовы микросервисов ----------
 
 /// Адрес сервиса из реестра, если он не помечен как упавший.
-fn service_url(st: &AppState, name: &str) -> Option<String> {
-    let db = st.db.lock().unwrap();
-    db.query_row(
-        "SELECT url FROM services WHERE name = ?1 AND status <> 'down'",
-        [name],
-        |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+async fn service_url(st: &AppState, name: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT url FROM services WHERE name = $1 AND status <> 'down'")
+        .bind(name)
+        .fetch_optional(&st.db)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// POST к сервису по внутреннему API. None — сервиса нет или он не ответил:
 /// ядро тогда справляется само.
 async fn call_service(st: &AppState, name: &str, path: &str, body: &Value) -> Option<Value> {
-    let base = service_url(st, name)?;
+    let base = service_url(st, name).await?;
     let sent = st
         .http
         .post(format!("{base}/api/v1{path}"))
@@ -448,16 +431,14 @@ impl FromRequestParts<AppState> for AuthUser {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::unauthorized)?;
         let token_hash = sha256_hex(token);
-        let db = state.db.lock().unwrap();
-        let row: Option<(i64, String, String, Option<String>)> = db
-            .query_row(
-                "SELECT u.id, u.username, u.role, u.email FROM sessions s
-                 JOIN users u ON u.id = s.user_id
-                 WHERE s.token_hash = ?1 AND s.expires_at > unixepoch()",
-                [&token_hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
+        let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(&format!(
+            "SELECT u.id, u.username, u.role, u.email FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = $1 AND s.expires_at > {NOW_EPOCH}"
+        ))
+        .bind(&token_hash)
+        .fetch_optional(&state.db)
+        .await?;
         let (id, username, role, email) = row.ok_or_else(ApiError::unauthorized)?;
         Ok(AuthUser { id, username, email, role, token_hash })
     }
@@ -493,65 +474,70 @@ async fn register(State(st): State<AppState>, ApiJson(c): ApiJson<RegisterIn>) -
     if c.password.chars().count() < 8 {
         return Err(ApiError::bad("Пароль: не короче 8 символов"));
     }
-    let salt = SaltString::generate(&mut OsRng);
-    let hash = Argon2::default()
-        .hash_password(c.password.as_bytes(), &salt)
-        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Внутренняя ошибка"))?
-        .to_string();
+    let hash = hash_password(&c.password)?;
 
-    let db = st.db.lock().unwrap();
-    let users: i64 = db.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+    let mut db = st.db.acquire().await?;
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&mut *db).await?;
     let is_admin = match st.admin_email.as_deref() {
         Some(admin) => email == admin,
         None => users == 0,
     };
     let role = if is_admin { "admin" } else { "user" };
-    let res = db.execute(
-        "INSERT INTO users (username, email, password_hash, role) VALUES (?1, ?2, ?3, ?4)",
-        params![username, email, hash, role],
-    );
-    match res {
-        Ok(_) => {}
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
+    let res: Result<i64, sqlx::Error> = sqlx::query_scalar(
+        "INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(&username)
+    .bind(&email)
+    .bind(&hash)
+    .bind(role)
+    .fetch_one(&mut *db)
+    .await;
+    let id = match res {
+        Ok(id) => id,
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             return Err(ApiError::new(StatusCode::CONFLICT, "conflict", "Логин или почта уже заняты"));
         }
         Err(e) => return Err(e.into()),
-    }
-    let id = db.last_insert_rowid();
-    audit(&db, Some(id), "user.register", &username);
+    };
+    audit(&mut db, Some(id), "user.register", &username).await;
     created(json!({ "success": true, "user": { "id": id, "username": username, "email": email, "role": role } }))
 }
 
 async fn login(State(st): State<AppState>, ApiJson(c): ApiJson<Credentials>) -> ApiResult {
     let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Неверный логин или пароль");
-    let db = st.db.lock().unwrap();
-    let row: Option<(i64, String, String, String)> = db
-        .query_row(
-            "SELECT id, username, role, password_hash FROM users WHERE username = ?1 OR email = lower(?1)",
-            [c.username.trim()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
+    let mut db = st.db.acquire().await?;
+    let row: Option<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, username, role, password_hash FROM users WHERE username = $1 OR email = lower($1)",
+    )
+    .bind(c.username.trim())
+    .fetch_optional(&mut *db)
+    .await?;
     let Some((id, username, role, hash)) = row else {
-        audit(&db, None, "login.failed", c.username.trim());
+        audit(&mut db, None, "login.failed", c.username.trim()).await;
         return Err(wrong());
     };
-    let parsed = PasswordHash::new(&hash).map_err(|_| wrong())?;
-    if Argon2::default().verify_password(c.password.as_bytes(), &parsed).is_err() {
-        audit(&db, Some(id), "login.failed", &username);
+    let verified = PasswordHash::new(&hash)
+        .map(|parsed| Argon2::default().verify_password(c.password.as_bytes(), &parsed).is_ok())
+        .unwrap_or(false);
+    if !verified {
+        audit(&mut db, Some(id), "login.failed", &username).await;
         return Err(wrong());
     }
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    db.execute("DELETE FROM sessions WHERE expires_at <= unixepoch()", [])?;
-    db.execute(
-        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, unixepoch() + ?3)",
-        params![sha256_hex(&token), id, SESSION_DAYS * 86400],
-    )?;
-    audit(&db, Some(id), "login.ok", &username);
+    sqlx::query(&format!("DELETE FROM sessions WHERE expires_at <= {NOW_EPOCH}"))
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(&format!(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, {NOW_EPOCH} + $3)"
+    ))
+    .bind(sha256_hex(&token))
+    .bind(id)
+    .bind(SESSION_DAYS * 86400)
+    .execute(&mut *db)
+    .await?;
+    audit(&mut db, Some(id), "login.ok", &username).await;
     ok(json!({
         "success": true,
         "token": token,
@@ -560,9 +546,12 @@ async fn login(State(st): State<AppState>, ApiJson(c): ApiJson<Credentials>) -> 
 }
 
 async fn logout(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    let db = st.db.lock().unwrap();
-    db.execute("DELETE FROM sessions WHERE token_hash = ?1", [&user.token_hash])?;
-    audit(&db, Some(user.id), "logout", &user.username);
+    let mut db = st.db.acquire().await?;
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(&user.token_hash)
+        .execute(&mut *db)
+        .await?;
+    audit(&mut db, Some(user.id), "logout", &user.username).await;
     ok(json!({ "success": true }))
 }
 
@@ -582,9 +571,8 @@ struct IncidentIn {
 }
 
 async fn list_incidents(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
-    let db = st.db.lock().unwrap();
-    let mut stmt = db.prepare(
-        "SELECT i.id, i.title, i.status, i.created_at, u.username,
+    let rows: Vec<(i64, String, String, String, String, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT i.id, i.title, i.status, {created}, u.username,
                 (SELECT COUNT(*) FROM indicators x WHERE x.incident_id = i.id),
                 (SELECT COUNT(DISTINCT b.incident_id) FROM indicators a
                    JOIN indicators b ON b.type = a.type AND b.value = a.value
@@ -592,20 +580,19 @@ async fn list_incidents(State(st): State<AppState>, _user: AuthUser) -> ApiResul
                   WHERE a.incident_id = i.id)
          FROM incidents i JOIN users u ON u.id = i.created_by
          ORDER BY i.id DESC",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "title": r.get::<_, String>(1)?,
-                "status": r.get::<_, String>(2)?,
-                "created_at": r.get::<_, String>(3)?,
-                "created_by": r.get::<_, String>(4)?,
-                "indicator_count": r.get::<_, i64>(5)?,
-                "match_count": r.get::<_, i64>(6)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        created = ts("i.created_at")
+    ))
+    .fetch_all(&st.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, title, status, created_at, created_by, indicators, matches)| {
+            json!({
+                "id": id, "title": title, "status": status, "created_at": created_at,
+                "created_by": created_by, "indicator_count": indicators, "match_count": matches,
+            })
+        })
+        .collect();
     ok(json!({ "success": true, "incidents": rows }))
 }
 
@@ -624,46 +611,48 @@ async fn create_incident(
     }
     let items = prepare(&inc.indicators)?;
     let hashes = hash_indicators(&st, &items).await;
-    let mut db = st.db.lock().unwrap();
-    let tx = db.transaction()?;
-    tx.execute(
-        "INSERT INTO incidents (title, description, created_by) VALUES (?1, ?2, ?3)",
-        params![title, inc.description.trim(), user.id],
-    )?;
-    let id = tx.last_insert_rowid();
+    let mut tx = st.db.begin().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO incidents (title, description, created_by) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(title)
+    .bind(inc.description.trim())
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
     for ((kind, value), hash) in items.iter().zip(&hashes) {
-        insert_indicator(&tx, id, kind, value, hash)?;
+        insert_indicator(&mut tx, id, kind, value, hash).await?;
     }
-    audit(&tx, Some(user.id), "incident.create", &format!("#{id} {title}"));
-    tx.commit()?;
+    audit(&mut tx, Some(user.id), "incident.create", &format!("#{id} {title}")).await;
+    tx.commit().await?;
     created(json!({ "success": true, "incident_id": id }))
 }
 
-fn incident_exists(db: &Connection, id: i64) -> Result<(), ApiError> {
-    let found: Option<i64> = db
-        .query_row("SELECT id FROM incidents WHERE id = ?1", [id], |r| r.get(0))
-        .optional()?;
+async fn incident_exists(c: &mut PgConnection, id: i64) -> Result<(), ApiError> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM incidents WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *c)
+        .await?;
     found.map(|_| ()).ok_or_else(|| ApiError::not_found("Инцидент"))
 }
 
 /// Запасной поиск внутри ядра: только точные совпадения. Работает, когда
 /// Search Service не подключён или не отвечает.
-fn find_matches(db: &Connection, id: i64) -> Result<Vec<Value>, ApiError> {
-    let mut stmt = db.prepare(
+async fn find_matches(db: &PgPool, id: i64) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
         "SELECT b.incident_id, inc.title, a.type, a.value
          FROM indicators a
          JOIN indicators b ON b.type = a.type AND b.value = a.value
                           AND b.incident_id <> a.incident_id
          JOIN incidents inc ON inc.id = b.incident_id
-         WHERE a.incident_id = ?1
+         WHERE a.incident_id = $1
          ORDER BY b.incident_id",
-    )?;
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
     let mut grouped: BTreeMap<i64, (String, Vec<Value>)> = BTreeMap::new();
-    let rows = stmt.query_map([id], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-    })?;
-    for row in rows {
-        let (other, title, kind, value) = row?;
+    for (other, title, kind, value) in rows {
         grouped
             .entry(other)
             .or_insert_with(|| (title, Vec::new()))
@@ -679,57 +668,46 @@ fn find_matches(db: &Connection, id: i64) -> Result<Vec<Value>, ApiError> {
 }
 
 async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    // Читаем всё нужное и отпускаем базу до обращения к сервису.
-    let (incident, indicators, candidates, titles) = {
-        let db = st.db.lock().unwrap();
-        let incident = db
-            .query_row(
-                "SELECT i.id, i.title, i.description, i.status, i.created_at, u.username, i.request_id
-                 FROM incidents i JOIN users u ON u.id = i.created_by WHERE i.id = ?1",
-                [id],
-                |r| {
-                    Ok(json!({
-                        "id": r.get::<_, i64>(0)?,
-                        "title": r.get::<_, String>(1)?,
-                        "description": r.get::<_, String>(2)?,
-                        "status": r.get::<_, String>(3)?,
-                        "created_at": r.get::<_, String>(4)?,
-                        "created_by": r.get::<_, String>(5)?,
-                        "request_id": r.get::<_, Option<i64>>(6)?,
-                    }))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| ApiError::not_found("Инцидент"))?;
-        let mut stmt =
-            db.prepare("SELECT id, type, value, hash FROM indicators WHERE incident_id = ?1 ORDER BY id")?;
-        let indicators = stmt
-            .query_map([id], |r| {
-                Ok(json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "type": r.get::<_, String>(1)?,
-                    "value": r.get::<_, String>(2)?,
-                    "sha256": r.get::<_, String>(3)?,
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut stmt = db.prepare(
-            "SELECT x.incident_id, x.type, x.value, inc.title
-             FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
-             WHERE x.incident_id <> ?1 ORDER BY x.id DESC LIMIT ?2",
-        )?;
-        let mut titles: HashMap<i64, String> = HashMap::new();
-        let mut candidates = Vec::new();
-        let rows = stmt.query_map(params![id, MAX_CANDIDATES], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-        })?;
-        for row in rows {
-            let (other, kind, value, title) = row?;
-            titles.insert(other, title);
-            candidates.push(json!({ "incident_id": other, "type": kind, "value": value }));
-        }
-        (incident, indicators, candidates, titles)
-    };
+    let row: Option<(i64, String, String, String, String, String, Option<i64>)> = sqlx::query_as(&format!(
+        "SELECT i.id, i.title, i.description, i.status, {created}, u.username, i.request_id
+         FROM incidents i JOIN users u ON u.id = i.created_by WHERE i.id = $1",
+        created = ts("i.created_at")
+    ))
+    .bind(id)
+    .fetch_optional(&st.db)
+    .await?;
+    let (iid, title, description, status, created_at, created_by, request_id) =
+        row.ok_or_else(|| ApiError::not_found("Инцидент"))?;
+    let incident = json!({
+        "id": iid, "title": title, "description": description, "status": status,
+        "created_at": created_at, "created_by": created_by, "request_id": request_id,
+    });
+
+    let rows: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT id, type, value, hash FROM indicators WHERE incident_id = $1 ORDER BY id")
+            .bind(id)
+            .fetch_all(&st.db)
+            .await?;
+    let indicators: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, kind, value, hash)| json!({ "id": id, "type": kind, "value": value, "sha256": hash }))
+        .collect();
+
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT x.incident_id, x.type, x.value, inc.title
+         FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
+         WHERE x.incident_id <> $1 ORDER BY x.id DESC LIMIT $2",
+    )
+    .bind(id)
+    .bind(MAX_CANDIDATES)
+    .fetch_all(&st.db)
+    .await?;
+    let mut titles: HashMap<i64, String> = HashMap::new();
+    let mut candidates = Vec::with_capacity(rows.len());
+    for (other, kind, value, title) in rows {
+        titles.insert(other, title);
+        candidates.push(json!({ "incident_id": other, "type": kind, "value": value }));
+    }
 
     let mut found = None;
     if !indicators.is_empty() && !candidates.is_empty() {
@@ -760,7 +738,7 @@ async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Pat
     }
     let (matches, source) = match found {
         Some(m) => (m, "search-service"),
-        None => (find_matches(&st.db.lock().unwrap(), id)?, "core"),
+        None => (find_matches(&st.db, id).await?, "core"),
     };
     ok(json!({
         "success": true,
@@ -797,24 +775,29 @@ async fn update_incident(
             return Err(ApiError::bad("Статус: open или closed"));
         }
     }
-    let db = st.db.lock().unwrap();
-    incident_exists(&db, id)?;
+    let mut tx = st.db.begin().await?;
+    incident_exists(&mut tx, id).await?;
     let mut changed = Vec::new();
     if let Some(t) = title {
-        db.execute("UPDATE incidents SET title = ?1 WHERE id = ?2", params![t, id])?;
+        sqlx::query("UPDATE incidents SET title = $1 WHERE id = $2").bind(t).bind(id).execute(&mut *tx).await?;
         changed.push("название".to_string());
     }
     if let Some(d) = p.description.as_deref() {
-        db.execute("UPDATE incidents SET description = ?1 WHERE id = ?2", params![d.trim(), id])?;
+        sqlx::query("UPDATE incidents SET description = $1 WHERE id = $2")
+            .bind(d.trim())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         changed.push("описание".to_string());
     }
     if let Some(s) = p.status.as_deref() {
-        db.execute("UPDATE incidents SET status = ?1 WHERE id = ?2", params![s, id])?;
+        sqlx::query("UPDATE incidents SET status = $1 WHERE id = $2").bind(s).bind(id).execute(&mut *tx).await?;
         changed.push(format!("статус -> {s}"));
     }
     if !changed.is_empty() {
-        audit(&db, Some(user.id), "incident.update", &format!("#{id}: {}", changed.join(", ")));
+        audit(&mut tx, Some(user.id), "incident.update", &format!("#{id}: {}", changed.join(", "))).await;
     }
+    tx.commit().await?;
     ok(json!({ "success": true }))
 }
 
@@ -824,25 +807,29 @@ async fn delete_indicator(
     Path((id, indicator_id)): Path<(i64, i64)>,
 ) -> ApiResult {
     user.require_staff()?;
-    let db = st.db.lock().unwrap();
-    let n = db.execute("DELETE FROM indicators WHERE id = ?1 AND incident_id = ?2", params![indicator_id, id])?;
+    let mut db = st.db.acquire().await?;
+    let n = sqlx::query("DELETE FROM indicators WHERE id = $1 AND incident_id = $2")
+        .bind(indicator_id)
+        .bind(id)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
     if n == 0 {
         return Err(ApiError::not_found("Индикатор"));
     }
-    audit(&db, Some(user.id), "indicator.delete", &format!("#{id}"));
+    audit(&mut db, Some(user.id), "indicator.delete", &format!("#{id}")).await;
     ok(json!({ "success": true }))
 }
 
 /// Удаление инцидента целиком — только администратор.
 async fn delete_incident(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
     user.require_admin()?;
-    let mut db = st.db.lock().unwrap();
-    incident_exists(&db, id)?;
-    let tx = db.transaction()?;
-    tx.execute("DELETE FROM indicators WHERE incident_id = ?1", [id])?;
-    tx.execute("DELETE FROM incidents WHERE id = ?1", [id])?;
-    audit(&tx, Some(user.id), "incident.delete", &format!("#{id}"));
-    tx.commit()?;
+    let mut tx = st.db.begin().await?;
+    incident_exists(&mut tx, id).await?;
+    // Индикаторы удаляются вместе с инцидентом (ON DELETE CASCADE).
+    sqlx::query("DELETE FROM incidents WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    audit(&mut tx, Some(user.id), "incident.delete", &format!("#{id}")).await;
+    tx.commit().await?;
     ok(json!({ "success": true }))
 }
 
@@ -855,10 +842,10 @@ async fn add_indicator(
     user.require_staff()?;
     let items = prepare(std::slice::from_ref(&ind))?;
     let hashes = hash_indicators(&st, &items).await;
-    let db = st.db.lock().unwrap();
-    incident_exists(&db, id)?;
-    insert_indicator(&db, id, &items[0].0, &items[0].1, &hashes[0])?;
-    audit(&db, Some(user.id), "indicator.add", &format!("#{id} {}", ind.kind));
+    let mut db = st.db.acquire().await?;
+    incident_exists(&mut db, id).await?;
+    insert_indicator(&mut db, id, &items[0].0, &items[0].1, &hashes[0]).await?;
+    audit(&mut db, Some(user.id), "indicator.add", &format!("#{id} {}", ind.kind)).await;
     created(json!({ "success": true }))
 }
 
@@ -877,21 +864,18 @@ fn default_version() -> String {
 
 async fn list_services(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     user.require_admin()?;
-    let db = st.db.lock().unwrap();
-    let mut stmt =
-        db.prepare("SELECT id, name, url, api_version, status, registered_at FROM services ORDER BY name")?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "name": r.get::<_, String>(1)?,
-                "url": r.get::<_, String>(2)?,
-                "api_version": r.get::<_, String>(3)?,
-                "status": r.get::<_, String>(4)?,
-                "registered_at": r.get::<_, String>(5)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT id, name, url, api_version, status, {registered} FROM services ORDER BY name",
+        registered = ts("registered_at")
+    ))
+    .fetch_all(&st.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, name, url, api_version, status, registered_at)| {
+            json!({ "id": id, "name": name, "url": url, "api_version": api_version, "status": status, "registered_at": registered_at })
+        })
+        .collect();
     ok(json!({ "success": true, "services": rows }))
 }
 
@@ -909,13 +893,17 @@ async fn register_service(
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(ApiError::bad("Адрес сервиса должен начинаться с http:// или https://"));
     }
-    let db = st.db.lock().unwrap();
-    db.execute(
-        "INSERT INTO services (name, url, api_version) VALUES (?1, ?2, ?3)
-         ON CONFLICT(name) DO UPDATE SET url = excluded.url, api_version = excluded.api_version",
-        params![name, url, s.api_version.trim()],
-    )?;
-    audit(&db, Some(user.id), "service.register", name);
+    let mut db = st.db.acquire().await?;
+    sqlx::query(
+        "INSERT INTO services (name, url, api_version) VALUES ($1, $2, $3)
+         ON CONFLICT (name) DO UPDATE SET url = excluded.url, api_version = excluded.api_version",
+    )
+    .bind(name)
+    .bind(url)
+    .bind(s.api_version.trim())
+    .execute(&mut *db)
+    .await?;
+    audit(&mut db, Some(user.id), "service.register", name).await;
     created(json!({ "success": true }))
 }
 
@@ -938,17 +926,22 @@ async fn internal_register(
     if name.is_empty() || name.chars().count() > 64 || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(ApiError::bad("Нужны имя сервиса и адрес http(s)://"));
     }
-    let db = st.db.lock().unwrap();
-    let known: Option<String> = db
-        .query_row("SELECT status FROM services WHERE name = ?1", [name], |r| r.get(0))
-        .optional()?;
-    db.execute(
-        "INSERT INTO services (name, url, api_version, status) VALUES (?1, ?2, ?3, 'up')
-         ON CONFLICT(name) DO UPDATE SET url = excluded.url, api_version = excluded.api_version, status = 'up'",
-        params![name, url, s.api_version.trim()],
-    )?;
+    let mut db = st.db.acquire().await?;
+    let known: Option<String> = sqlx::query_scalar("SELECT status FROM services WHERE name = $1")
+        .bind(name)
+        .fetch_optional(&mut *db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO services (name, url, api_version, status) VALUES ($1, $2, $3, 'up')
+         ON CONFLICT (name) DO UPDATE SET url = excluded.url, api_version = excluded.api_version, status = 'up'",
+    )
+    .bind(name)
+    .bind(url)
+    .bind(s.api_version.trim())
+    .execute(&mut *db)
+    .await?;
     if known.as_deref() != Some("up") {
-        audit(&db, None, "service.up", &format!("{name} {url}"));
+        audit(&mut db, None, "service.up", &format!("{name} {url}")).await;
     }
     ok(json!({ "success": true }))
 }
@@ -956,14 +949,11 @@ async fn internal_register(
 /// Раз в 10 секунд опрашивает /health каждого сервиса и обновляет состояние в реестре.
 pub async fn health_loop(st: AppState) {
     loop {
-        let list: Vec<(i64, String, String, String)> = {
-            let db = st.db.lock().unwrap();
-            let rows = db.prepare("SELECT id, name, url, status FROM services").and_then(|mut stmt| {
-                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                    .collect::<Result<Vec<_>, _>>()
-            });
-            rows.unwrap_or_default()
-        };
+        let list: Vec<(i64, String, String, String)> =
+            sqlx::query_as("SELECT id, name, url, status FROM services")
+                .fetch_all(&st.db)
+                .await
+                .unwrap_or_default();
         for (id, name, url, old) in list {
             let up = matches!(
                 st.http.get(format!("{url}/api/v1/health")).send().await,
@@ -971,9 +961,14 @@ pub async fn health_loop(st: AppState) {
             );
             let new = if up { "up" } else { "down" };
             if new != old {
-                let db = st.db.lock().unwrap();
-                let _ = db.execute("UPDATE services SET status = ?1 WHERE id = ?2", params![new, id]);
-                audit(&db, None, if up { "service.up" } else { "service.down" }, &name);
+                if let Ok(mut db) = st.db.acquire().await {
+                    let _ = sqlx::query("UPDATE services SET status = $1 WHERE id = $2")
+                        .bind(new)
+                        .bind(id)
+                        .execute(&mut *db)
+                        .await;
+                    audit(&mut db, None, if up { "service.up" } else { "service.down" }, &name).await;
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -982,23 +977,20 @@ pub async fn health_loop(st: AppState) {
 
 async fn list_audit(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     user.require_admin()?;
-    let db = st.db.lock().unwrap();
-    let mut stmt = db.prepare(
-        "SELECT a.id, a.created_at, COALESCE(u.username, '—'), a.action, a.details
+    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT a.id, {created}, COALESCE(u.username, '—'), a.action, a.details
          FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
          ORDER BY a.id DESC LIMIT 100",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "created_at": r.get::<_, String>(1)?,
-                "user": r.get::<_, String>(2)?,
-                "action": r.get::<_, String>(3)?,
-                "details": r.get::<_, String>(4)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        created = ts("a.created_at")
+    ))
+    .fetch_all(&st.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, created_at, user, action, details)| {
+            json!({ "id": id, "created_at": created_at, "user": user, "action": action, "details": details })
+        })
+        .collect();
     ok(json!({ "success": true, "entries": rows }))
 }
 
@@ -1027,47 +1019,61 @@ async fn create_request(State(st): State<AppState>, user: AuthUser, ApiJson(r): 
     }
     let items = prepare(&r.indicators)?;
     let stored = Value::Array(items.iter().map(|(k, v)| json!({ "type": k, "value": v })).collect()).to_string();
-    let db = st.db.lock().unwrap();
-    db.execute(
-        "INSERT INTO requests (title, description, indicators, created_by) VALUES (?1, ?2, ?3, ?4)",
-        params![title, r.description.trim(), stored, user.id],
-    )?;
-    let id = db.last_insert_rowid();
-    audit(&db, Some(user.id), "request.create", &format!("#{id} {title}"));
+    let mut db = st.db.acquire().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO requests (title, description, indicators, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(title)
+    .bind(r.description.trim())
+    .bind(stored)
+    .bind(user.id)
+    .fetch_one(&mut *db)
+    .await?;
+    audit(&mut db, Some(user.id), "request.create", &format!("#{id} {title}")).await;
     created(json!({ "success": true, "request_id": id }))
 }
 
+type RequestRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    String,
+);
+
 async fn list_requests(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    let db = st.db.lock().unwrap();
     // Пользователь видит только свои заявки.
     let only_author: Option<i64> = if user.is_staff() { None } else { Some(user.id) };
-    let mut stmt = db.prepare(
-        "SELECT r.id, r.title, r.description, r.indicators, r.status, r.created_at, a.username,
-                rv.username, r.reviewed_at, r.incident_id, r.comment
+    let rows: Vec<RequestRow> = sqlx::query_as(&format!(
+        "SELECT r.id, r.title, r.description, r.indicators, r.status, {created}, a.username,
+                rv.username, {reviewed}, r.incident_id, r.comment
          FROM requests r JOIN users a ON a.id = r.created_by
          LEFT JOIN users rv ON rv.id = r.reviewed_by
-         WHERE ?1 IS NULL OR r.created_by = ?1
+         WHERE $1::bigint IS NULL OR r.created_by = $1
          ORDER BY (r.status = 'pending') DESC, r.id DESC LIMIT 500",
-    )?;
-    let rows = stmt
-        .query_map([only_author], |r| {
-            let indicators: Value =
-                serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_else(|_| Value::Array(vec![]));
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "title": r.get::<_, String>(1)?,
-                "description": r.get::<_, String>(2)?,
-                "indicators": indicators,
-                "status": r.get::<_, String>(4)?,
-                "created_at": r.get::<_, String>(5)?,
-                "author": r.get::<_, String>(6)?,
-                "reviewer": r.get::<_, Option<String>>(7)?,
-                "reviewed_at": r.get::<_, Option<String>>(8)?,
-                "incident_id": r.get::<_, Option<i64>>(9)?,
-                "comment": r.get::<_, String>(10)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        created = ts("r.created_at"),
+        reviewed = ts("r.reviewed_at")
+    ))
+    .bind(only_author)
+    .fetch_all(&st.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, title, description, indicators, status, created_at, author, reviewer, reviewed_at, incident_id, comment)| {
+            let indicators: Value = serde_json::from_str(&indicators).unwrap_or_else(|_| Value::Array(vec![]));
+            json!({
+                "id": id, "title": title, "description": description, "indicators": indicators,
+                "status": status, "created_at": created_at, "author": author, "reviewer": reviewer,
+                "reviewed_at": reviewed_at, "incident_id": incident_id, "comment": comment,
+            })
+        })
+        .collect();
     ok(json!({ "success": true, "requests": rows }))
 }
 
@@ -1078,16 +1084,12 @@ fn already_reviewed() -> ApiError {
 /// Следователь принимает заявку: из неё создаётся инцидент.
 async fn accept_request(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
     user.require_staff()?;
-    let (title, description, stored, status) = {
-        let db = st.db.lock().unwrap();
-        db.query_row(
-            "SELECT title, description, indicators, status FROM requests WHERE id = ?1",
-            [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
-        )
-        .optional()?
-        .ok_or_else(|| ApiError::not_found("Заявка"))?
-    };
+    let row: Option<(String, String, String, String)> =
+        sqlx::query_as("SELECT title, description, indicators, status FROM requests WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&st.db)
+            .await?;
+    let (title, description, stored, status) = row.ok_or_else(|| ApiError::not_found("Заявка"))?;
     if status != "pending" {
         return Err(already_reviewed());
     }
@@ -1095,28 +1097,39 @@ async fn accept_request(State(st): State<AppState>, user: AuthUser, Path(id): Pa
     let items = prepare(&parsed)?;
     let hashes = hash_indicators(&st, &items).await;
 
-    let mut db = st.db.lock().unwrap();
-    let tx = db.transaction()?;
+    let mut tx = st.db.begin().await?;
     // Статус меняем первым: если заявку успели рассмотреть, второй инцидент не создаётся.
-    let n = tx.execute(
-        "UPDATE requests SET status = 'accepted', reviewed_by = ?1, reviewed_at = datetime('now')
-         WHERE id = ?2 AND status = 'pending'",
-        params![user.id, id],
-    )?;
+    let n = sqlx::query(
+        "UPDATE requests SET status = 'accepted', reviewed_by = $1, reviewed_at = now()
+         WHERE id = $2 AND status = 'pending'",
+    )
+    .bind(user.id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     if n == 0 {
         return Err(already_reviewed());
     }
-    tx.execute(
-        "INSERT INTO incidents (title, description, created_by, request_id) VALUES (?1, ?2, ?3, ?4)",
-        params![title, description, user.id, id],
-    )?;
-    let incident_id = tx.last_insert_rowid();
+    let incident_id: i64 = sqlx::query_scalar(
+        "INSERT INTO incidents (title, description, created_by, request_id) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(&title)
+    .bind(&description)
+    .bind(user.id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
     for ((kind, value), hash) in items.iter().zip(&hashes) {
-        insert_indicator(&tx, incident_id, kind, value, hash)?;
+        insert_indicator(&mut tx, incident_id, kind, value, hash).await?;
     }
-    tx.execute("UPDATE requests SET incident_id = ?1 WHERE id = ?2", params![incident_id, id])?;
-    audit(&tx, Some(user.id), "request.accept", &format!("заявка #{id} -> инцидент #{incident_id}"));
-    tx.commit()?;
+    sqlx::query("UPDATE requests SET incident_id = $1 WHERE id = $2")
+        .bind(incident_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(user.id), "request.accept", &format!("заявка #{id} -> инцидент #{incident_id}")).await;
+    tx.commit().await?;
     ok(json!({ "success": true, "incident_id": incident_id }))
 }
 
@@ -1136,20 +1149,28 @@ async fn reject_request(
     if r.comment.chars().count() > 1000 {
         return Err(ApiError::bad("Комментарий: не длиннее 1000 символов"));
     }
-    let db = st.db.lock().unwrap();
-    let known: Option<i64> = db.query_row("SELECT id FROM requests WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    let mut db = st.db.acquire().await?;
+    let known: Option<i64> = sqlx::query_scalar("SELECT id FROM requests WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
     if known.is_none() {
         return Err(ApiError::not_found("Заявка"));
     }
-    let n = db.execute(
-        "UPDATE requests SET status = 'rejected', reviewed_by = ?1, reviewed_at = datetime('now'), comment = ?2
-         WHERE id = ?3 AND status = 'pending'",
-        params![user.id, r.comment.trim(), id],
-    )?;
+    let n = sqlx::query(
+        "UPDATE requests SET status = 'rejected', reviewed_by = $1, reviewed_at = now(), comment = $2
+         WHERE id = $3 AND status = 'pending'",
+    )
+    .bind(user.id)
+    .bind(r.comment.trim())
+    .bind(id)
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
     if n == 0 {
         return Err(already_reviewed());
     }
-    audit(&db, Some(user.id), "request.reject", &format!("заявка #{id}"));
+    audit(&mut db, Some(user.id), "request.reject", &format!("заявка #{id}")).await;
     ok(json!({ "success": true }))
 }
 
@@ -1157,19 +1178,18 @@ async fn reject_request(
 
 async fn list_users(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     user.require_admin()?;
-    let db = st.db.lock().unwrap();
-    let mut stmt = db.prepare("SELECT id, username, email, role, created_at FROM users ORDER BY id")?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "username": r.get::<_, String>(1)?,
-                "email": r.get::<_, Option<String>>(2)?,
-                "role": r.get::<_, String>(3)?,
-                "created_at": r.get::<_, String>(4)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<(i64, String, Option<String>, String, String)> = sqlx::query_as(&format!(
+        "SELECT id, username, email, role, {created} FROM users ORDER BY id",
+        created = ts("created_at")
+    ))
+    .fetch_all(&st.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, username, email, role, created_at)| {
+            json!({ "id": id, "username": username, "email": email, "role": role, "created_at": created_at })
+        })
+        .collect();
     ok(json!({ "success": true, "users": rows }))
 }
 
@@ -1192,41 +1212,49 @@ async fn set_role(
         // Иначе единственный админ может случайно лишить себя доступа.
         return Err(ApiError::bad("Свою роль изменить нельзя"));
     }
-    let db = st.db.lock().unwrap();
-    let name: Option<String> =
-        db.query_row("SELECT username FROM users WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    let mut db = st.db.acquire().await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
     let name = name.ok_or_else(|| ApiError::not_found("Пользователь"))?;
-    db.execute("UPDATE users SET role = ?1 WHERE id = ?2", params![r.role, id])?;
-    audit(&db, Some(user.id), "user.role", &format!("{name} -> {}", r.role));
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2").bind(&r.role).bind(id).execute(&mut *db).await?;
+    audit(&mut db, Some(user.id), "user.role", &format!("{name} -> {}", r.role)).await;
     ok(json!({ "success": true }))
 }
 
 // ---------- панель, поиск, страница индикатора, граф ----------
 
 async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    let db = st.db.lock().unwrap();
+    let mut db = st.db.acquire().await?;
     // Следователь и админ видят все заявки в очереди, пользователь — только свои.
-    let pending: i64 = if user.is_staff() {
-        db.query_row("SELECT COUNT(*) FROM requests WHERE status = 'pending'", [], |r| r.get(0))?
-    } else {
-        db.query_row(
-            "SELECT COUNT(*) FROM requests WHERE status = 'pending' AND created_by = ?1",
-            [user.id],
-            |r| r.get(0),
-        )?
-    };
-    let one = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+    let only_author: Option<i64> = if user.is_staff() { None } else { Some(user.id) };
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM requests WHERE status = 'pending' AND ($1::bigint IS NULL OR created_by = $1)",
+    )
+    .bind(only_author)
+    .fetch_one(&mut *db)
+    .await?;
+    let mut counts = Vec::new();
+    for sql in [
+        "SELECT COUNT(*) FROM incidents",
+        "SELECT COUNT(*) FROM incidents WHERE status = 'open'",
+        "SELECT COUNT(*) FROM (SELECT DISTINCT type, value FROM indicators) AS t",
+        "SELECT COUNT(*) FROM (SELECT DISTINCT a.incident_id, b.incident_id FROM indicators a
+         JOIN indicators b ON a.type = b.type AND a.value = b.value AND a.incident_id < b.incident_id) AS t",
+        "SELECT COUNT(*) FROM services WHERE status = 'up'",
+        "SELECT COUNT(*) FROM services",
+    ] {
+        counts.push(sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut *db).await?);
+    }
     ok(json!({
         "success": true,
-        "incidents": one("SELECT COUNT(*) FROM incidents")?,
-        "open": one("SELECT COUNT(*) FROM incidents WHERE status = 'open'")?,
-        "indicators": one("SELECT COUNT(*) FROM (SELECT DISTINCT type, value FROM indicators)")?,
-        "links": one(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT a.incident_id, b.incident_id FROM indicators a
-             JOIN indicators b ON a.type = b.type AND a.value = b.value AND a.incident_id < b.incident_id)"
-        )?,
-        "services_up": one("SELECT COUNT(*) FROM services WHERE status = 'up'")?,
-        "services": one("SELECT COUNT(*) FROM services")?,
+        "incidents": counts[0],
+        "open": counts[1],
+        "indicators": counts[2],
+        "links": counts[3],
+        "services_up": counts[4],
+        "services": counts[5],
         "pending_requests": pending,
     }))
 }
@@ -1237,45 +1265,49 @@ struct SearchQ {
     q: String,
 }
 
+/// Экранирует спецсимволы LIKE, чтобы «%» и «_» в запросе искались как текст.
+fn like_pattern(q: &str) -> String {
+    format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+}
+
 async fn search(State(st): State<AppState>, _user: AuthUser, Query(p): Query<SearchQ>) -> ApiResult {
-    let q = p.q.trim().to_lowercase();
+    let q = p.q.trim();
     if q.chars().count() < 2 {
         return ok(json!({ "success": true, "incidents": [], "indicators": [] }));
     }
+    let pattern = like_pattern(q);
     let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
-    let id_query = q.trim_start_matches('#').parse::<i64>().ok();
-    let db = st.db.lock().unwrap();
+    // Телефон ищем по одним цифрам: «777 123» найдёт +7 777 123…
+    let digits_pattern = if digits.len() >= 4 { format!("%{digits}%") } else { String::new() };
+    let id_query = q.trim_start_matches('#').parse::<i64>().unwrap_or(-1);
 
-    // Сравниваем в Rust: LIKE в SQLite не умеет кириллицу без учёта регистра.
-    let mut stmt = db.prepare("SELECT id, title, status FROM incidents ORDER BY id DESC LIMIT 5000")?;
-    let mut incidents = Vec::new();
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
-    for row in rows {
-        let (id, title, status) = row?;
-        if Some(id) == id_query || title.to_lowercase().contains(&q) {
-            incidents.push(json!({ "id": id, "title": title, "status": status }));
-            if incidents.len() == 8 {
-                break;
-            }
-        }
-    }
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, title, status FROM incidents
+         WHERE id = $1 OR title ILIKE $2
+         ORDER BY (id = $1) DESC, id DESC LIMIT 8",
+    )
+    .bind(id_query)
+    .bind(&pattern)
+    .fetch_all(&st.db)
+    .await?;
+    let incidents: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, title, status)| json!({ "id": id, "title": title, "status": status }))
+        .collect();
 
-    let mut stmt = db.prepare(
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT type, value, COUNT(DISTINCT incident_id) FROM indicators
-         GROUP BY type, value ORDER BY 3 DESC, MAX(id) DESC LIMIT 20000",
-    )?;
-    let mut indicators = Vec::new();
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
-    for row in rows {
-        let (kind, value, count) = row?;
-        let by_digits = kind == "phone" && digits.len() >= 4 && value.contains(&digits);
-        if by_digits || value.to_lowercase().contains(&q) {
-            indicators.push(json!({ "type": kind, "value": value, "incidents": count }));
-            if indicators.len() == 12 {
-                break;
-            }
-        }
-    }
+         WHERE value ILIKE $1 OR (type = 'phone' AND $2 <> '' AND value LIKE $2)
+         GROUP BY type, value ORDER BY 3 DESC, MAX(id) DESC LIMIT 12",
+    )
+    .bind(&pattern)
+    .bind(&digits_pattern)
+    .fetch_all(&st.db)
+    .await?;
+    let indicators: Vec<Value> = rows
+        .into_iter()
+        .map(|(kind, value, count)| json!({ "type": kind, "value": value, "incidents": count }))
+        .collect();
     ok(json!({ "success": true, "incidents": incidents, "indicators": indicators }))
 }
 
@@ -1288,41 +1320,41 @@ struct IndicatorQ {
 }
 
 async fn indicator_page(State(st): State<AppState>, _user: AuthUser, Query(p): Query<IndicatorQ>) -> ApiResult {
-    let db = st.db.lock().unwrap();
-    let mut stmt = db.prepare(
-        "SELECT inc.id, inc.title, inc.status, inc.created_at, x.hash
+    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT inc.id, inc.title, inc.status, {created}, x.hash
          FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
-         WHERE x.type = ?1 AND x.value = ?2 ORDER BY inc.id DESC",
-    )?;
-    let mut sha = String::new();
-    let mut incidents = Vec::new();
-    let rows = stmt.query_map(params![p.kind, p.value], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
-    })?;
-    for row in rows {
-        let (id, title, status, created_at, hash) = row?;
-        sha = hash;
-        incidents.push(json!({ "id": id, "title": title, "status": status, "created_at": created_at }));
-    }
-    if incidents.is_empty() {
+         WHERE x.type = $1 AND x.value = $2 ORDER BY inc.id DESC",
+        created = ts("inc.created_at")
+    ))
+    .bind(&p.kind)
+    .bind(&p.value)
+    .fetch_all(&st.db)
+    .await?;
+    if rows.is_empty() {
         return Err(ApiError::not_found("Индикатор"));
     }
-    let mut stmt = db.prepare(
+    let sha = rows[0].4.clone();
+    let incidents: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, title, status, created_at, _)| {
+            json!({ "id": id, "title": title, "status": status, "created_at": created_at })
+        })
+        .collect();
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT y.type, y.value, COUNT(DISTINCT y.incident_id)
          FROM indicators x JOIN indicators y
            ON y.incident_id = x.incident_id AND NOT (y.type = x.type AND y.value = x.value)
-         WHERE x.type = ?1 AND x.value = ?2
+         WHERE x.type = $1 AND x.value = $2
          GROUP BY y.type, y.value ORDER BY 3 DESC, y.value LIMIT 50",
-    )?;
-    let related = stmt
-        .query_map(params![p.kind, p.value], |r| {
-            Ok(json!({
-                "type": r.get::<_, String>(0)?,
-                "value": r.get::<_, String>(1)?,
-                "incidents": r.get::<_, i64>(2)?,
-            }))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    )
+    .bind(&p.kind)
+    .bind(&p.value)
+    .fetch_all(&st.db)
+    .await?;
+    let related: Vec<Value> = rows
+        .into_iter()
+        .map(|(kind, value, count)| json!({ "type": kind, "value": value, "incidents": count }))
+        .collect();
     ok(json!({
         "success": true,
         "indicator": { "type": p.kind, "value": p.value, "sha256": sha },
@@ -1334,22 +1366,19 @@ async fn indicator_page(State(st): State<AppState>, _user: AuthUser, Query(p): Q
 /// Граф «инцидент — индикатор» для визуализатора. Пока строит ядро по точным
 /// совпадениям; позже эту работу заберёт Graph Engine.
 async fn graph(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
-    let db = st.db.lock().unwrap();
-    let mut stmt = db.prepare(
+    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
         "SELECT x.incident_id, inc.title, inc.status, x.type, x.value
          FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
-         ORDER BY x.id DESC LIMIT ?1",
-    )?;
+         ORDER BY x.id DESC LIMIT $1",
+    )
+    .bind(MAX_GRAPH_ROWS)
+    .fetch_all(&st.db)
+    .await?;
+    let truncated = rows.len() as i64 >= MAX_GRAPH_ROWS;
     let mut incidents: BTreeMap<i64, Value> = BTreeMap::new();
     let mut indicators: BTreeMap<String, (String, String, i64)> = BTreeMap::new();
-    let mut edges = Vec::new();
-    let mut count = 0i64;
-    let rows = stmt.query_map([MAX_GRAPH_ROWS], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
-    })?;
-    for row in rows {
-        let (id, title, status, kind, value) = row?;
-        count += 1;
+    let mut edges = Vec::with_capacity(rows.len());
+    for (id, title, status, kind, value) in rows {
         let inc_id = format!("i:{id}");
         let ind_id = format!("x:{kind}:{value}");
         incidents.entry(id).or_insert_with(|| {
@@ -1362,7 +1391,7 @@ async fn graph(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
     nodes.extend(indicators.into_iter().map(|(id, (kind, value, degree))| {
         json!({ "id": id, "kind": "indicator", "type": kind, "label": value, "degree": degree })
     }));
-    ok(json!({ "success": true, "nodes": nodes, "edges": edges, "truncated": count >= MAX_GRAPH_ROWS }))
+    ok(json!({ "success": true, "nodes": nodes, "edges": edges, "truncated": truncated }))
 }
 
 async fn health() -> ApiResult {

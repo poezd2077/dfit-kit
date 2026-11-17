@@ -1,0 +1,67 @@
+# Платформа TIP в контейнерах.
+#   docker compose up -d db                  — только PostgreSQL (так работает ./run.sh)
+#   docker compose --profile app up --build  — вся платформа: база, ядро и сервисы
+# Пароли и токены берутся из файла .env (его создаёт ./run.sh, в git он не попадает).
+name: tip
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tip
+      POSTGRES_PASSWORD: ${TIP_DB_PASSWORD:?запустите ./run.sh — он создаст .env}
+      POSTGRES_DB: tip
+    ports:
+      - "127.0.0.1:${TIP_DB_PORT:-5433}:5432"   # только с этого компьютера
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tip -d tip"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  core:
+    profiles: ["app"]
+    build: .
+    command: ["tip-core"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TIP_DATABASE_URL: postgres://tip:${TIP_DB_PASSWORD}@db:5432/tip
+      TIP_ADDR: 0.0.0.0:8080
+      TIP_WEB: /app/web
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+      TIP_ADMIN_EMAIL: ${TIP_ADMIN_EMAIL:-}
+    ports:
+      - "127.0.0.1:${TIP_PORT:-8080}:8080"
+
+  hash:
+    profiles: ["app"]
+    build: .
+    command: ["tip-hash-service"]
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8101
+      SERVICE_URL: http://hash:8101
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+
+  search:
+    profiles: ["app"]
+    build: .
+    command: ["tip-search-service"]
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8102
+      SERVICE_URL: http://search:8102
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+
+volumes:
+  pgdata:

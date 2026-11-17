@@ -1,0 +1,8 @@
+target
+data
+demo-data
+.git
+.env
+config.env
+scripts
+docs

@@ -29,7 +29,7 @@ flowchart TB
   W["Веб-клиент<br/>HTML · CSS · JS без сборки"] -->|"REST · JSON<br/>внешнее API /api/v1"| C
   subgraph C["tip-core — ядро (Rust, axum)"]
     AUTH[Вход и роли] --- INC[Инциденты и заявки]
-    INC --- DB[("SQLite<br/>доступ только у ядра")]
+    INC --- DB[("PostgreSQL<br/>доступ только у ядра")]
     REG[Реестр сервисов] --- INC
   end
   REG -->|"HTTP · JSON + X-Service-Token<br/>внутреннее API"| H["tip-hash-service :8101<br/>SHA-256"]
@@ -42,7 +42,7 @@ flowchart TB
 
 ## Быстрый старт
 
-Нужен свежий стабильный [Rust](https://rustup.rs) и Python 3 (для тестовых данных).
+Нужны [Docker](https://docs.docker.com/engine/install/) с Docker Compose, свежий стабильный [Rust](https://rustup.rs) и Python 3 (для тестовых данных).
 
 ```bash
 git clone https://github.com/poezd2077/dfit-kit.git
@@ -52,35 +52,21 @@ cd dfit-kit/platform
 
 Откройте http://127.0.0.1:8080 и войдите как `demo`. Пароль тестовых учёток записан в [`scripts/seed_demo.py`](scripts/seed_demo.py) (`DEMO_PASSWORD`).
 
-`./run.sh demo` собирает проект, запускает ядро и оба сервиса на отдельной базе `data/demo.db` и заполняет её: около 1300 инцидентов из 42 сетей мошенников, 240 заявок, 38 учётных записей. Все данные вымышленные: домены только в зарезервированных зонах `.test` и `.example`. Меньше данных: `./run.sh demo 300` (на новой базе — удалите `data/demo.db`).
+`./run.sh demo` поднимает PostgreSQL в контейнере, собирает проект, запускает ядро и оба сервиса на отдельной базе `tip_demo` и за пару секунд заполняет её: около 1300 инцидентов из 42 сетей мошенников, 240 заявок, 38 учётных записей. Все данные вымышленные: домены только в зарезервированных зонах `.test` и `.example`.
 
-### Готовая тестовая база
-
-Если не хочется генерировать данные, в репозитории лежит готовая база [`demo-data/tip-demo.db`](demo-data/tip-demo.db) с тем же набором: 1295 инцидентов, 240 заявок, 38 учётных записей.
-
-```bash
-mkdir -p data && cp demo-data/tip-demo.db data/demo.db
-./run.sh demo
-```
-
-Генератор увидит готовые инциденты и ничего не добавит. Вход — `demo`, пароль в `scripts/seed_demo.py`.
-
-### Своя рабочая база
-
-```bash
-cp config.env.example config.env   # впишите почту администратора
-./run.sh
-```
-
-Учётная запись с этой почтой при регистрации станет администратором. `config.env` и базы в git не попадают.
+При первом запуске `run.sh` создаёт файл `.env` со случайным паролем базы. В git он не попадает. Чтобы назначить администратора рабочей базы, впишите в `.env` свою почту в `TIP_ADMIN_EMAIL`: учётная запись с этой почтой при регистрации станет администратором.
 
 | Команда | Что делает |
 |---|---|
-| `./run.sh` | ядро и сервисы на рабочей базе `data/tip.db` |
-| `./run.sh demo [N]` | то же на демо-базе с тестовыми данными |
+| `./run.sh` | ядро и сервисы на рабочей базе `tip` |
+| `./run.sh demo [N]` | то же на базе `tip_demo` с тестовыми данными (N инцидентов, по умолчанию 1200) |
+| `./run.sh demo-reset` | удалить демо-базу, чтобы сгенерировать заново |
 | `./run.sh core` | только ядро, без сервисов |
-| `./target/release/tip-core set-password <логин>` | новый пароль, читается со стандартного ввода |
-| `cargo test` | все тесты |
+| `./run.sh test` | все тесты на отдельной базе `tip_test` |
+| `./run.sh docker` | вся платформа в контейнерах: `docker compose --profile app up --build` |
+| `./run.sh set-password <логин>` | новый пароль учётной записи |
+| `./run.sh import-sqlite [файл]` | перенести данные из старой базы SQLite |
+| `./run.sh stop` | остановить PostgreSQL |
 
 ## Роли
 
@@ -95,13 +81,15 @@ cp config.env.example config.env   # впишите почту админист�
 ## Структура
 
 ```
-core/              ядро: API, база, роли, вызовы сервисов (вся логика в src/lib.rs)
+core/              ядро: API, роли, вызовы сервисов (вся логика в src/lib.rs)
+core/migrations/   схема PostgreSQL; ядро применяет её при запуске
 services/common/   общая основа сервисов: запуск, токен, health, регистрация в ядре
 services/hash/     Hash Service
 services/search/   Search Service: точные совпадения, похожие домены, общий сайт
 web/               веб-клиент; graph.js — визуализатор на canvas
 scripts/           генератор тестовых данных
 docs/              записи о решениях
+docker-compose.yml, Dockerfile   база и вся платформа в контейнерах
 ```
 
 ## API
@@ -147,12 +135,13 @@ docs/              записи о решениях
 
 | Переменная | По умолчанию | Что задаёт |
 |---|---|---|
+| `TIP_DATABASE_URL` | задаёт `run.sh` | адрес базы PostgreSQL |
 | `TIP_ADDR` | `127.0.0.1:8080` | адрес ядра |
-| `TIP_DB` | `data/tip.db` | файл базы |
 | `TIP_WEB` | `web` | папка веб-клиента |
-| `TIP_ADMIN_EMAIL` | — | почта администратора; без неё админом станет первый зарегистрированный |
-| `TIP_SERVICE_TOKEN` | создаёт `run.sh` | общий токен ядра и сервисов |
-| `SERVICE_ADDR`, `TIP_CORE_URL` | `:8101` / `:8102`, `http://127.0.0.1:8080` | адрес сервиса и ядра для сервисов |
+| `TIP_ADMIN_EMAIL` | из `.env` | почта администратора; без неё админом станет первый зарегистрированный |
+| `TIP_SERVICE_TOKEN` | задаёт `run.sh` | общий токен ядра и сервисов |
+| `TIP_DB_PASSWORD`, `TIP_DB_PORT` | из `.env`, `5433` | пароль и порт PostgreSQL на этом компьютере |
+| `SERVICE_ADDR`, `SERVICE_URL`, `TIP_CORE_URL` | `:8101` / `:8102` | где сервис слушает, как до него достучаться ядру, адрес ядра |
 
 </details>
 
@@ -164,4 +153,4 @@ docs/              записи о решениях
 
 ## Стек
 
-Rust · axum 0.8 · tokio · rusqlite (SQLite) · argon2 · reqwest · обычные HTML, CSS и JavaScript без фреймворков.
+Rust · axum 0.8 · tokio · sqlx + PostgreSQL 17 · argon2 · reqwest · Docker Compose · обычные HTML, CSS и JavaScript без фреймворков.
