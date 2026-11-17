@@ -25,6 +25,9 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
   const kind = pick(off?.findings, 'phone.number_type');
   const carrier = pick(off?.findings, 'phone.allocated_carrier');
   const mentions = (men?.findings ?? []).filter((f) => f.attribute === 'mention.phone' || f.attribute === 'mention.telegram');
+  // Поисковик не вернул ничего ни на один запрос — «не найдено» тогда ничего не значит.
+  const scope = pick(men?.findings, 'mention.phone_search_scope') as { queries_planned?: number; queries_with_results?: number; queries_failed?: number } | undefined;
+  const blind = !!scope && (scope.queries_planned ?? 0) > 0 && (scope.queries_with_results ?? 0) === 0;
   const dash = <span className="dim">{t('an.unknown')}</span>;
 
   const check = async () => {
@@ -65,7 +68,8 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
             );
           })}
         </ul>
-      ) : <p className="dim">{t('osint.none')}</p>}
+      ) : blind ? <p><span className="tag hit">{t('osint.blind')}</span></p> : <p className="dim">{t('osint.none')}</p>}
+      {blind && <p className="note">{t('osint.blindHint', { n: scope?.queries_planned })}</p>}
       {men?.limitations.map((l) => <p className="note" key={l}>{l}</p>)}
       {men?.errors.map((e) => <p className="note" key={e}>{e}</p>)}
       {men && <p className="note">{t('osint.searched', { who: osint?.mentions_by ?? '—', when: osint?.mentions_at })}</p>}

@@ -3,7 +3,8 @@
 use_default_settings:
   engines:
     # Остальные поисковики с домашнего адреса отвечают капчей или «слишком много запросов».
-    keep_only: [bing, mojeek, startpage, yahoo]
+    # Yahoo убран: с домашнего адреса постоянно не успевает ответить.
+    keep_only: [bing, mojeek, startpage]
 
 general:
   instance_name: "TIP SearXNG"
@@ -18,13 +19,18 @@ search:
   default_lang: "ru"
   formats: [html, json]   # OSINT Service запрашивает результаты в JSON
 
+outgoing:
+  request_timeout: 8.0       # с домашнего адреса Bing часто отвечает дольше стандартных 3 секунд
+  max_request_timeout: 15.0
+
 ui:
   static_use_hash: true
 
 engines:
+  # Bing в SearXNG по умолчанию выключен — а с домашнего адреса он отвечает надёжнее всех.
+  - name: bing
+    disabled: false
   - name: mojeek
     disabled: false
   - name: startpage
-    disabled: false
-  - name: yahoo
     disabled: false
