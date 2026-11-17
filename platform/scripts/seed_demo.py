@@ -170,7 +170,7 @@ def make_ring(n, cat):
     if rnd.random() < 0.6:
         shared.append(("email", rnd.choice(["support", "info", "manager", "help", "admin"]) + "@" + domains[0]))
     if cat["handle"]:
-        shared.append(("other", "@%s_%s_%d" % (cat["handle"], cat["key"], n)))
+        shared.append(("username", "%s_%s_%d" % (cat["handle"], cat["key"], n)))
     if rnd.random() < 0.4:
         shared.append(("other", card()))
     return {"id": n, "cat": cat, "shared": shared}
@@ -215,7 +215,7 @@ def single_case():
         word = "%s-%d%s" % (rnd.choice(["site", "page", "shop", "promo", "info"]), rnd.randint(1000, 99999), rnd.choice(ZONES))
         inds.append({"phone": ("phone", phone()), "domain": ("domain", word),
                      "email": ("email", "mail%d@%s" % (rnd.randint(1, 9999), word)),
-                     "other": ("other", "@user_%d" % rnd.randint(10000, 99999))}[k])
+                     "other": ("username", "user_%d" % rnd.randint(10000, 99999))}[k])
     return {"title": rnd.choice(cat["titles"]), "description": rnd.choice(cat["descr"]),
             "indicators": [{"type": t, "value": v} for t, v in inds]}
 

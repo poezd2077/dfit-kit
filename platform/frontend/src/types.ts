@@ -1,6 +1,6 @@
 // Ответы API ядра. Пока описаны вручную; позже их будет генерировать OpenAPI.
 export type Role = 'admin' | 'investigator' | 'user';
-export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'other';
+export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'username' | 'other';
 export type IncidentStatus = 'open' | 'closed';
 export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';
@@ -68,6 +68,7 @@ export interface IndicatorPage {
   enrichment: Enrichment | null;
   osint?: PhoneOsint | null;
   sightings?: Sighting[];
+  username_osint?: UsernameOsint | null;
   incidents: { id: number; title: string; status: IncidentStatus; created_at: string }[];
   related: { type: IndicatorType; value: string; incidents: number }[];
 }
@@ -139,4 +140,10 @@ export interface CollectorSourceState {
 export interface CollectorSettings {
   config: CollectorConfig; service_up: boolean;
   health: { sources: Record<'feeds' | 'ct' | 'dnstwist' | 'telegram', CollectorSourceState>; certstream: boolean; urlhaus: boolean; phishtank: boolean } | null;
+}
+
+export interface UsernameProfile { site: string; url: string; tags: string[]; check: string; similar: boolean }
+export interface UsernameOsint {
+  pending: boolean; error: string | null; checked_at: string | null; checked_by: string | null;
+  result: { profiles: UsernameProfile[]; sites_checked: number; limitations: string[] } | null;
 }

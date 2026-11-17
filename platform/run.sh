@@ -36,6 +36,17 @@ py_env() {
   fi && cp "$dir/requirements.txt" "$stamp"
 }
 osint_env() { py_env osint; }
+# Maigret (проверка ников) — в отдельном окружении services/osint/.venv-maigret: ~190 МБ зависимостей.
+maigret_env() {
+  local dir=services/osint py=services/osint/.venv-maigret/bin/python stamp=services/osint/.venv-maigret/.requirements
+  if [ -x "$py" ] && cmp -s "$dir/requirements-maigret.txt" "$stamp"; then return 0; fi
+  echo "Ставлю Maigret для проверки ников (один раз, ~190 МБ)…"
+  if command -v uv >/dev/null; then
+    uv venv -q "$dir/.venv-maigret" && uv pip install -q --python "$py" -r "$dir/requirements-maigret.txt"
+  else
+    python3 -m venv "$dir/.venv-maigret" && "$py" -m pip install -q -r "$dir/requirements-maigret.txt"
+  fi && cp "$dir/requirements-maigret.txt" "$stamp"
+}
 
 # .env: пароль базы, токен сервисов, почта админа. Создаётся один раз.
 if [ ! -f .env ]; then
@@ -186,6 +197,7 @@ if [ "$mode" != "core" ]; then
   "$BIN/tip-search-service" & pids+=($!)
   "$BIN/tip-graph-service" & pids+=($!)
   python3 services/analyzer/service.py & pids+=($!)
+  maigret_env || echo "Maigret не установлен — проверка ников недоступна."
   if osint_env; then
     # Поиск упоминаний работает, только если в .env указан поисковик: OSINT_SEARXNG_URL или OSINT_BRAVE_API_KEY.
     "$OSINT_PY" -B services/osint/service.py & pids+=($!)

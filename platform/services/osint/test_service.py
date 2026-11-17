@@ -73,6 +73,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(got[:2], ["382-13-76", "708 382 13 76"])
         self.assertIn("77083821376", got)
 
+    def test_username_check_validates_and_reports_missing_maigret(self):
+        with self.assertRaises(ValueError):
+            service.handle_username({"username": "плохой ник"})
+        saved = service.MAIGRET_PY
+        try:
+            service.MAIGRET_PY = service.Path("/nonexistent/python")
+            r = service.handle_username({"username": "@Bank_Support_KZ"})
+        finally:
+            service.MAIGRET_PY = saved
+        self.assertEqual(r["username"], "bank_support_kz")
+        self.assertIn("Maigret", r["errors"][0])
+        argv = service.maigret_argv("nick", "/tmp/w")
+        for flag in ("--no-recursion", "--no-extracting", "--no-autoupdate"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[-2:], ["--", "nick"])
+
     def test_mentions_through_a_search_provider(self):
         web = ThreadingHTTPServer(("127.0.0.1", 0), FakeWeb)
         threading.Thread(target=web.serve_forever, daemon=True).start()

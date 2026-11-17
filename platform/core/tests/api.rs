@@ -1049,6 +1049,10 @@ async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>
                   "value": { "url": "https://ads.test/1", "title": "Объявление" }, "confidence": "medium" } ],
                 "limitations": [], "errors": [], "ran": ["mentions.phone"], "skipped": [], "hidden_ephemeral": 1 }))
         }))
+        .route("/api/v1/username/check", axum::routing::post(|axum::Json(b): axum::Json<Value>| async move {
+            axum::Json(json!({ "success": true, "username": b["username"], "sites_checked": 500, "errors": [], "limitations": ["Совпадает только имя"],
+                "profiles": [{ "site": "GitHub", "url": format!("https://github.com/{}", b["username"].as_str().unwrap()), "tags": ["coding"], "check": "status_code", "similar": false }] }))
+        }))
         .route("/api/v1/health", axum::routing::get(|| async {
             axum::Json(json!({ "success": true, "mentions_available": true, "mentions_reason": null }))
         }));
@@ -1256,4 +1260,46 @@ async fn collector_findings_queue() {
     assert_eq!(v["service_up"], false);
     let (s, _) = call(&app, "POST", "/api/v1/collector/run", Some(&admin), Some(json!({ "source": "feeds" }))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn usernames_are_a_type_and_are_checked_on_demand() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    // Ник хранится без «@» и в нижнем регистре; неверный ник не принимается.
+    let body = json!({ "title": "Менеджер в Telegram", "indicators": [{ "type": "username", "value": "@Bank_Support_KZ" }] });
+    let (s, v) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{}", v["incident_id"]), Some(&inv), None).await;
+    assert_eq!((v["indicators"][0]["type"].clone(), v["indicators"][0]["value"].clone()), (json!("username"), json!("bank_support_kz")));
+    let bad = json!({ "title": "x", "indicators": [{ "type": "username", "value": "ник с пробелом" }] });
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(bad)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Без сервиса — честный отказ; пользователь проверять не может; чужой ник — нет.
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(json!({ "value": "bank_support_kz" }))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = fake_osint_service(asked).await;
+    assert_eq!(register_named(&app, "osint-service", &url).await, StatusCode::OK);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username", Some(&citizen), Some(json!({ "value": "bank_support_kz" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(json!({ "value": "someone_else" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(json!({ "value": "@BANK_SUPPORT_KZ" }))).await;
+    assert_eq!((s, v["started"].clone()), (StatusCode::OK, json!(true)));
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        let (_, v) = call(&app, "GET", "/api/v1/indicator?type=username&value=bank_support_kz", Some(&inv), None).await;
+        if v["username_osint"]["pending"] == false && !v["username_osint"]["result"].is_null() {
+            done = v;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let u = &done["username_osint"];
+    assert_eq!(u["result"]["profiles"][0]["url"], "https://github.com/bank_support_kz");
+    assert_eq!((u["result"]["sites_checked"].clone(), u["checked_by"].clone()), (json!(500), json!("sledovatel")));
 }

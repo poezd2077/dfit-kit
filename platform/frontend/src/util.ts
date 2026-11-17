@@ -1,8 +1,8 @@
 import type { GraphData, IndicatorType, Role } from './types';
 
-export const INDICATOR_TYPES: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'other'];
+export const INDICATOR_TYPES: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'username', 'other'];
 export const TYPE_COLORS: Record<IndicatorType, string> = {
-  phone: '#3fd69b', domain: '#8fb4ff', url: '#c69bff', email: '#f0b24a', other: '#9a9aa2',
+  phone: '#3fd69b', domain: '#8fb4ff', url: '#c69bff', email: '#f0b24a', username: '#5fd0e0', other: '#9a9aa2',
 };
 
 export const incidentPath = (id: number) => `/incidents/${id}`;

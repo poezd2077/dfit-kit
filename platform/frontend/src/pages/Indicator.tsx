@@ -8,6 +8,7 @@ import { useToast } from '../toast';
 import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
 import { PhoneOsintPanel } from '../PhoneOsint';
+import { UsernamePanel } from '../UsernameOsint';
 import { sourceLabel } from './Findings';
 import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
 
@@ -27,7 +28,7 @@ export function IndicatorPage() {
     queryKey: ['indicator', type, value],
     queryFn: () => get<IndicatorData>(`/indicator?type=${encodeURIComponent(type)}&value=${encodeURIComponent(value)}`),
     // Пока идёт фоновый поиск упоминаний, перечитываем страницу.
-    refetchInterval: (q) => (q.state.data?.osint?.mentions_pending ? 5000 : false),
+    refetchInterval: (q) => (q.state.data?.osint?.mentions_pending || q.state.data?.username_osint?.pending ? 5000 : false),
   });
   const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
 
@@ -116,6 +117,7 @@ export function IndicatorPage() {
               </ul>
             </Panel>
           )}
+          {type === 'username' && <UsernamePanel value={d.indicator.value} data={d.username_osint} canCheck={isStaff(user?.role)} />}
           {type === 'phone' && <PhoneOsintPanel value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>
         </div>

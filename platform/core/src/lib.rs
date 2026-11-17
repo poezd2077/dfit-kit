@@ -45,7 +45,7 @@ const MAX_CANDIDATES: i64 = 5000;
 const MAX_GRAPH_ROWS: i64 = 5000;
 /// Сколько связей участвует в поиске сетей (Graph Engine).
 const MAX_NETWORK_EDGES: i64 = 100_000;
-const INDICATOR_TYPES: [&str; 5] = ["phone", "domain", "url", "email", "other"];
+const INDICATOR_TYPES: [&str; 6] = ["phone", "domain", "url", "email", "username", "other"];
 /// Роли: admin — всё, включая сервисы и пользователей; investigator (следователь) —
 /// ведёт инциденты и рассматривает заявки; user — смотрит и подаёт заявки.
 const ROLES: [&str; 3] = ["admin", "investigator", "user"];
@@ -410,6 +410,17 @@ pub fn normalize(kind: &str, raw: &str) -> Result<String, String> {
                 return Err(format!("Почта «{v}» выглядит неверно"));
             }
             Ok(lower)
+        }
+        "username" => {
+            // Ник в мессенджере или соцсети: без «@», в нижнем регистре — сайты не различают регистр.
+            let nick = v.trim_start_matches('@').to_lowercase();
+            let ok = (2..=64).contains(&nick.len())
+                && nick.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && nick.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+            if !ok {
+                return Err(format!("Ник «{v}»: латиница, цифры, «_», «.», «-», от 2 до 64 символов"));
+            }
+            Ok(nick)
         }
         "other" => Ok(v.to_string()),
         _ => Err(format!(
@@ -2479,10 +2490,12 @@ async fn indicator_page(State(st): State<AppState>, user: AuthUser, Query(p): Qu
         None => None,
     };
     let osint = if p.kind == "phone" { load_osint(&st.db, &p.value).await? } else { None };
+    let username_osint = if p.kind == "username" { Some(load_username_osint(&st.db, &p.value).await?) } else { None };
     let seen_in_sources = sightings(&st.db, &p.value, host.as_deref()).await?;
     ok(json!({
         "success": true,
         "osint": osint,
+        "username_osint": username_osint,
         "sightings": seen_in_sources,
         "indicator": { "type": p.kind, "value": p.value, "sha256": sha, "host": host },
         "incidents": incidents,
@@ -2644,6 +2657,85 @@ fn mention_jobs() -> &'static std::sync::Mutex<HashMap<String, Option<String>>> 
 }
 /// Сколько ждать поиска упоминаний одного номера.
 const OSINT_MENTIONS_TIMEOUT: Duration = Duration::from_secs(900);
+
+// ---------- ники: на каких сайтах есть профиль (OSINT Service + Maigret) ----------
+
+/// Проверка ника — сотни запросов к сайтам и несколько минут, поэтому только по кнопке и в фоне.
+const USERNAME_TIMEOUT: Duration = Duration::from_secs(1200);
+
+async fn load_username_osint(db: &PgPool, username: &str) -> Result<Value, ApiError> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT o.result, {at}, u.username FROM username_osint o LEFT JOIN users u ON u.id = o.checked_by WHERE o.username = $1",
+        at = ts("o.checked_at")
+    ))
+    .bind(username)
+    .fetch_optional(db)
+    .await?;
+    let job = mention_jobs().lock().unwrap().get(&format!("username:{username}")).cloned();
+    let mut out = json!({ "pending": matches!(job, Some(None)), "error": job.flatten(), "result": null, "checked_at": null, "checked_by": null });
+    if let Some((result, at, by)) = row {
+        out["result"] = serde_json::from_str(&result).unwrap_or(Value::Null);
+        out["checked_at"] = json!(at);
+        out["checked_by"] = json!(by);
+    }
+    Ok(out)
+}
+
+/// Проверить ник из базы: на каких сайтах есть профиль с таким именем. Идёт в фоне.
+async fn username_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
+    user.require_staff()?;
+    let nick = normalize("username", &o.value).map_err(ApiError::bad)?;
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = 'username' AND value = $1)")
+        .bind(&nick)
+        .fetch_one(&st.db)
+        .await?;
+    if !known {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого ника нет в базе: проверяются только ники из инцидентов"));
+    }
+    if service_url(&st, "osint-service").await.is_none() {
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен"));
+    }
+    let key = format!("username:{nick}");
+    {
+        let mut jobs = mention_jobs().lock().unwrap();
+        if matches!(jobs.get(&key), Some(None)) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "busy", "Проверка этого ника уже идёт"));
+        }
+        jobs.insert(key.clone(), None);
+    }
+    let mut db = st.db.acquire().await?;
+    audit(&mut db, Some(user.id), "osint.username", &nick).await;
+    drop(db);
+    let (bg, who, n) = (st.clone(), user.id, nick.clone());
+    tokio::spawn(async move {
+        let failure = match call_service_within(&bg, "osint-service", "/username/check", &json!({ "username": n }), USERNAME_TIMEOUT).await {
+            None => Some("OSINT Service не ответил".to_string()),
+            Some(v) if v["errors"].as_array().is_some_and(|e| !e.is_empty()) => {
+                Some(v["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; "))
+            }
+            Some(v) => {
+                let result = json!({ "profiles": v["profiles"], "sites_checked": v["sites_checked"], "limitations": v["limitations"] });
+                sqlx::query(
+                    "INSERT INTO username_osint (username, result, checked_at, checked_by) VALUES ($1, $2, now(), $3)
+                     ON CONFLICT (username) DO UPDATE SET result = excluded.result, checked_at = now(), checked_by = $3",
+                )
+                .bind(&n)
+                .bind(result.to_string())
+                .bind(who)
+                .execute(&bg.db)
+                .await
+                .err()
+                .map(|e| e.to_string())
+            }
+        };
+        let mut jobs = mention_jobs().lock().unwrap();
+        match failure {
+            Some(why) => { jobs.insert(key, Some(why)); }
+            None => { jobs.remove(&key); }
+        }
+    });
+    ok(json!({ "success": true, "started": true, "username": load_username_osint(&st.db, &nick).await? }))
+}
 
 /// Упоминания ищем только у номеров, которые офлайн-разбор признал существующими.
 const VALID_PHONE: &str = r#"p.offline::jsonb -> 'findings' @> '[{"attribute": "phone.valid", "value": true}]'"#;
@@ -3726,6 +3818,7 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/indicator", get(indicator_page))
         .route("/indicator/enrich", post(enrich_indicator))
         .route("/indicator/osint", post(osint_check))
+        .route("/indicator/username", post(username_check))
         .route("/findings", get(list_findings))
         .route("/findings/{id}/accept", post(accept_finding))
         .route("/findings/reject", post(reject_findings))
@@ -3788,5 +3881,9 @@ mod tests {
     fn unknown_type_rejected() {
         assert!(normalize("passport", "123").is_err());
         assert!(normalize("other", "   ").is_err());
+        assert_eq!(normalize("username", "@Bank_Support").unwrap(), "bank_support");
+        assert!(normalize("username", "a").is_err());
+        assert!(normalize("username", "@ник").is_err());
+        assert!(normalize("username", "-start").is_err());
     }
 }

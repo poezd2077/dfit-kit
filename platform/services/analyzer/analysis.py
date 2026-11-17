@@ -77,7 +77,7 @@ def extract(text):
         add("phone", "+7" + digits[-10:], "телефон")
     rest = PHONE_RE.sub(" ", rest)
     for m in HANDLE_RE.finditer(rest):
-        add("other", m.group(), "ник в мессенджере")
+        add("username", m.group(), "ник в мессенджере")
     for m in DOMAIN_RE.finditer(rest):
         add("domain", m.group().lower(), "сайт")
     return found
@@ -186,7 +186,7 @@ def summarize(net):
     indicators [{type, value, degree, betweenness, bridge}], bridges_to [номера сетей].
     Это шаблон, а не вывод ИИ.
     """
-    names = {"phone": "телефон", "domain": "домен", "url": "ссылка", "email": "почта", "other": "признак"}
+    names = {"phone": "телефон", "domain": "домен", "url": "ссылка", "email": "почта", "username": "ник", "other": "признак"}
     parts = ["Сеть из %d инцидентов по схеме «%s», открыто %d." % (net.get("incidents", 0), net.get("title", ""), net.get("open", 0))]
     inds = net.get("indicators", [])
     core = [i for i in inds if i.get("degree", 0) > 1][:3]

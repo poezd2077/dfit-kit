@@ -19,7 +19,7 @@ class ExtractTest(unittest.TestCase):
             ("other", "карта 4276 **** 0001"),
             ("phone", "+77771234567"),
             ("phone", "+77015550011"),
-            ("other", "@bank_support_kz"),
+            ("username", "@bank_support_kz"),
             ("domain", "bank-help.kz"),
         ])
 

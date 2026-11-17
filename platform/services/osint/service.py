@@ -33,6 +33,7 @@ from osint_toolkit.modules.mentions.identifiers import PhoneMentionsModule  # no
 from osint_toolkit.modules.mentions.telegram import TelegramMentionsModule  # noqa: E402
 from osint_toolkit.modules.phone.numbering import PhoneNumberingModule  # noqa: E402
 from osint_toolkit.net.services import NetworkServices  # noqa: E402
+from osint_toolkit.modules.username.maigret import DISCLAIMER, parse_report  # noqa: E402
 
 NAME = "osint-service"
 TOKEN = os.environ.get("TIP_SERVICE_TOKEN", "")
@@ -145,7 +146,62 @@ def handle_mentions(body):
     return asyncio.run(run_modules(str(body.get("phone", "")), [PhoneMentionsModule(), KzTelegramMentions()], network=True, channels=channels))
 
 
-ROUTES = {"/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions}
+# ---------- ник: Maigret ----------
+# Maigret (MIT, github.com/soxoj/maigret) стоит в своём окружении .venv-maigret: у него много
+# зависимостей. Запускаем отдельным процессом без окружения пользователя, во временной папке.
+MAIGRET_PY = Path(os.environ.get("OSINT_MAIGRET_PYTHON", str(Path(__file__).resolve().parent / ".venv-maigret/bin/python")))
+MAIGRET_TOP_SITES = int(os.environ.get("OSINT_MAIGRET_TOP_SITES", "500"))
+MAIGRET_LIMIT_S = 900
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]{1,63}$")
+
+
+def maigret_available():
+    return (True, None) if MAIGRET_PY.exists() else (False, "не установлен Maigret (./run.sh ставит его сам)")
+
+
+def maigret_argv(username, workdir):
+    # Те же ограничения, что в инструменте друга: без рекурсии, без сбора данных из профилей,
+    # без скачивания базы сайтов из интернета.
+    return [str(MAIGRET_PY), "-I", "-u", "-m", "maigret", "--no-autoupdate", "--no-recursion", "--no-extracting",
+            "--no-color", "--no-progressbar", "--timeout", "10", "--retries", "1", "--max-connections", "20",
+            "--top-sites", str(MAIGRET_TOP_SITES), "--json", "simple", "--folderoutput", workdir, "--", username]
+
+
+def handle_username(body):
+    username = str(body.get("username", "")).strip().lstrip("@").lower()
+    if not USERNAME_RE.match(username):
+        raise ValueError("ник должен быть из латиницы, цифр, «_», «.», «-»")
+    ok, why = maigret_available()
+    if not ok:
+        return {"username": username, "profiles": [], "sites_checked": 0, "errors": [why], "limitations": []}
+    import shutil
+    import subprocess
+    import tempfile
+    work = tempfile.mkdtemp(prefix="maigret-")
+    try:
+        try:
+            proc = subprocess.run(maigret_argv(username, work), cwd=work, capture_output=True, timeout=MAIGRET_LIMIT_S,
+                                  env={"HOME": work, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        except subprocess.TimeoutExpired:
+            return {"username": username, "profiles": [], "sites_checked": 0, "limitations": [],
+                    "errors": ["Maigret не уложился в %d минут" % (MAIGRET_LIMIT_S // 60)]}
+        reports = sorted(Path(work).glob("report_*_simple.json"))
+        if proc.returncode != 0 or not reports:
+            tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-2:]
+            return {"username": username, "profiles": [], "sites_checked": 0, "limitations": [],
+                    "errors": ["Maigret завершился с ошибкой: %s" % (" ".join(tail) or proc.returncode)]}
+        hits = parse_report(json.loads(reports[0].read_text(encoding="utf-8")))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    m = re.search(r"search on (?:top )?(\d+) sites", proc.stdout.decode("utf-8", "replace"))
+    profiles = [{"site": h["site"], "url": h["url"], "tags": h["tags"], "check": h["check"], "similar": h["similar"]} for h in hits]
+    return {"username": username, "profiles": profiles, "sites_checked": int(m.group(1)) if m else MAIGRET_TOP_SITES,
+            "errors": [], "limitations": [DISCLAIMER,
+            "Отсутствие сайта в списке не значит, что аккаунта нет: сайт мог не ответить или заблокировать запрос."]}
+
+
+ROUTES = {"/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions,
+          "/api/v1/username/check": handle_username}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -165,7 +221,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/v1/health":
             ok, why = mentions_available()
-            self.reply(200, {"success": True, "service": NAME, "mentions_available": ok, "mentions_reason": why})
+            mok, mwhy = maigret_available()
+            self.reply(200, {"success": True, "service": NAME, "mentions_available": ok, "mentions_reason": why,
+                             "username_available": mok, "username_reason": mwhy})
         else:
             self.fail(404, "not_found", "Маршрут API: не найдено")
 
@@ -185,8 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(400, "bad_request", "Нужен JSON-объект")
         try:
             self.reply(200, {"success": True, **handler(body)})
-        except ValueError as e:  # номер не разобрался
-            self.fail(400, "bad_request", "Номер не разобран: %s" % e)
+        except ValueError as e:  # номер или ник не разобрался
+            self.fail(400, "bad_request", "Не разобрано: %s" % e)
         except Exception as e:  # сбой модуля не должен ронять сервис
             print("[%s] ошибка в %s: %r" % (NAME, self.path, e), file=sys.stderr, flush=True)
             self.fail(500, "internal", "Внутренняя ошибка")

@@ -12,7 +12,7 @@ function sample(rings: number): GraphData {
   const nodes: GraphData['nodes'] = [];
   const edges: GraphData['edges'] = [];
   const degree = new Map<string, number>();
-  const types: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'other'];
+  const types: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'username', 'other'];
   let inc = 0;
   for (let r = 0; r < rings; r++) {
     const shared = [0, 1, 2].map((k) => ({ type: types[(r + k) % 5], value: `ring${r}-${k}.test` }));
