@@ -1,28 +1,140 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { get } from '../api';
 import GraphView from '../GraphView';
-import type { GraphData } from '../types';
+import { DEFAULT_FILTER, filterGraph, type GraphFilter, type GroupBox } from '../graphLayout';
+import type { GraphData, IncidentStatus, IndicatorType, NetworkList } from '../types';
 import { ErrorPanel, Loading } from '../ui';
+import { INDICATOR_TYPES, networkColor, networkPath, TYPE_COLORS } from '../util';
+
+const SIZES = [1, 2, 5, 10, 20, 50];
+
+/** Фильтр хранится в адресе страницы: им можно поделиться и он переживает обновление. */
+function readFilter(p: URLSearchParams): GraphFilter {
+  const types = p.get('types');
+  const status = p.get('status');
+  return {
+    network: p.get('net') ? Number(p.get('net')) : null,
+    minSize: p.get('min') ? Math.max(1, Number(p.get('min'))) : DEFAULT_FILTER.minSize,
+    types: types ? (types.split(',').filter((x) => (INDICATOR_TYPES as string[]).includes(x)) as IndicatorType[]) : DEFAULT_FILTER.types,
+    status: status === 'open' || status === 'closed' ? status : 'all',
+    hideOneOff: p.get('oneoff') === '0',
+  };
+}
+
+function writeFilter(f: GraphFilter, layout: string, color: string): URLSearchParams {
+  const p = new URLSearchParams();
+  if (f.network != null) p.set('net', String(f.network));
+  if (f.minSize !== DEFAULT_FILTER.minSize) p.set('min', String(f.minSize));
+  if (f.types.length !== INDICATOR_TYPES.length) p.set('types', f.types.join(','));
+  if (f.status !== 'all') p.set('status', f.status);
+  if (f.hideOneOff) p.set('oneoff', '0');
+  if (layout !== 'networks') p.set('layout', layout);
+  if (color !== 'network') p.set('color', color);
+  return p;
+}
 
 export default function GraphPage() {
   const { t } = useTranslation();
-  const { data, error } = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
-  const [colorBy, setColorBy] = useState<'status' | 'network'>('network');
-  if (error) return <ErrorPanel error={error} />;
-  if (!data) return <div className="viz full"><Loading /></div>;
+  const [params, setParams] = useSearchParams();
+  const [open, setOpen] = useState(true);
+  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
+  const networks = useQuery({ queryKey: ['networks'], queryFn: () => get<NetworkList>('/networks') });
+
+  const filter = readFilter(params);
+  const layout = params.get('layout') === 'force' ? 'force' : 'networks';
+  const colorBy = params.get('color') === 'status' ? 'status' : 'network';
+  const set = (part: Partial<GraphFilter>, l = layout, c = colorBy) =>
+    setParams(writeFilter({ ...filter, ...part }, l, c), { replace: true });
+
+  const key = params.toString();
+  const data = useMemo(() => (graph.data ? filterGraph(graph.data, filter) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [graph.data, key]);
+  const titles = useMemo(() => new Map((networks.data?.networks ?? []).map((n) => [n.id, n.title])), [networks.data]);
+  const groupLabel = (g: GroupBox) => g.network == null
+    ? t('gf.singles', { n: g.incidents })
+    : t('gf.group', { id: g.network, title: (titles.get(g.network) ?? '').slice(0, 28), n: g.incidents });
+
+  if (graph.error) return <ErrorPanel error={graph.error} />;
+  if (!graph.data || !data) return <div className="viz full"><Loading /></div>;
+  const incidents = data.nodes.filter((n) => n.kind === 'incident').length;
+  const toggleType = (type: IndicatorType) =>
+    set({ types: filter.types.includes(type) ? filter.types.filter((x) => x !== type) : [...filter.types, type] });
+
   return (
     <div className="graph-page">
-      <GraphView data={data} size="full" tools colorBy={colorBy} />
-      <label className="color-by">
-        {t('net.colorBy')}
-        <select value={colorBy} onChange={(e) => setColorBy(e.target.value as 'status' | 'network')}>
-          <option value="network">{t('net.byNetwork')}</option>
-          <option value="status">{t('net.byStatus')}</option>
-        </select>
-      </label>
-      {data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
+      {data.nodes.length
+        ? <GraphView key={key} data={data} size="full" tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
+        : <div className="viz full"><div className="blank">{t('gf.empty')}</div></div>}
+      {graph.data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
+
+      <aside className={'graph-filters' + (open ? '' : ' closed')} aria-label={t('gf.filters')}>
+        <button className="ghost toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('gf.hide') : t('gf.show')}</button>
+        {open && (
+          <div className="body">
+            <div className="shown mono">{t('gf.shown', { i: incidents, x: data.nodes.length - incidents })}</div>
+            {layout === 'networks' && <div className="note" style={{ marginTop: 4 }}>{t('gf.bridgeHint')}</div>}
+
+            <label htmlFor="gf-layout">{t('gf.layout')}</label>
+            <select id="gf-layout" value={layout} onChange={(e) => set({}, e.target.value)}>
+              <option value="networks">{t('gf.byNetworks')}</option>
+              <option value="force">{t('gf.together')}</option>
+            </select>
+
+            <label htmlFor="gf-net">{t('gf.network')}</label>
+            <select id="gf-net" value={filter.network ?? ''} onChange={(e) => set({ network: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">{t('gf.allNetworks')}</option>
+              {(networks.data?.networks ?? []).map((n) => (
+                <option key={n.id} value={n.id}>#{n.id} · {n.title.slice(0, 30)} · {n.incidents}</option>
+              ))}
+            </select>
+            {filter.network != null && (
+              <div className="net-link">
+                <span className="net-dot" style={{ background: networkColor(filter.network) }} />
+                <Link to={networkPath(filter.network)}>{t('gf.openNetwork')} →</Link>
+              </div>
+            )}
+
+            <label htmlFor="gf-min">{t('gf.minSize')}</label>
+            <select id="gf-min" value={filter.minSize} disabled={filter.network != null} onChange={(e) => set({ minSize: Number(e.target.value) })}>
+              {SIZES.map((n) => <option key={n} value={n}>{n === 1 ? t('gf.sizeAll') : t('gf.sizeFrom', { n })}</option>)}
+            </select>
+
+            <fieldset>
+              <legend>{t('gf.types')}</legend>
+              {INDICATOR_TYPES.map((type) => (
+                <label key={type} className="check">
+                  <input type="checkbox" checked={filter.types.includes(type)} onChange={() => toggleType(type)} />
+                  <i className="swatch" style={{ background: TYPE_COLORS[type] }} />{t('type.' + type)}
+                </label>
+              ))}
+            </fieldset>
+
+            <label htmlFor="gf-status">{t('gf.status')}</label>
+            <select id="gf-status" value={filter.status} onChange={(e) => set({ status: e.target.value as 'all' | IncidentStatus })}>
+              <option value="all">{t('gf.anyStatus')}</option>
+              <option value="open">{t('status.open')}</option>
+              <option value="closed">{t('status.closed')}</option>
+            </select>
+
+            <label className="check">
+              <input type="checkbox" checked={filter.hideOneOff} onChange={(e) => set({ hideOneOff: e.target.checked })} />
+              {t('gf.hideOneOff')}
+            </label>
+
+            <label htmlFor="gf-color">{t('net.colorBy')}</label>
+            <select id="gf-color" value={colorBy} onChange={(e) => set({}, layout, e.target.value)}>
+              <option value="network">{t('net.byNetwork')}</option>
+              <option value="status">{t('net.byStatus')}</option>
+            </select>
+
+            <div className="actions"><button className="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })}>{t('gf.reset')}</button></div>
+          </div>
+        )}
+      </aside>
     </div>
   );
 }

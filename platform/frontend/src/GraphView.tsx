@@ -11,6 +11,7 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import FA2Layout from 'graphology-layout-forceatlas2/worker';
 import { createNodeBorderProgram } from '@sigma/node-border';
 import { mountCanvasGraph } from './CanvasGraph';
+import { separateLayout, type GroupBox } from './graphLayout';
 import type { GraphData, GraphNode, IndicatorType } from './types';
 import { incidentPath, INDICATOR_TYPES, indicatorPath, networkColor, TYPE_COLORS } from './util';
 
@@ -22,6 +23,10 @@ interface Props {
   data: GraphData; size: 'full' | 'mid' | 'small'; focus?: string; tools?: boolean;
   /** Чем красить рамку инцидента: статусом (по умолчанию) или номером сети. */
   colorBy?: 'status' | 'network';
+  /** 'networks' — каждая сеть в своём круге; по умолчанию общая силовая раскладка. */
+  layout?: 'force' | 'networks';
+  /** Подпись над кругом сети. */
+  groupLabel?: (g: GroupBox) => string;
   /** Для проверочной страницы: отдаёт созданный экземпляр Sigma. */
   onReady?: (renderer: Sigma) => void;
 }
@@ -94,7 +99,7 @@ function build(data: GraphData, focus: string | undefined, colorBy: 'status' | '
   return g;
 }
 
-export default function GraphView({ data, size, focus, tools, onReady, colorBy = 'status' }: Props) {
+export default function GraphView({ data, size, focus, tools, onReady, colorBy = 'status', layout = 'force', groupLabel }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const box = useRef<HTMLDivElement>(null);
@@ -105,20 +110,26 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
   go.current = navigate;
   const ready = useRef(onReady);
   ready.current = onReady;
+  const labelRef = useRef(groupLabel);
+  labelRef.current = groupLabel;
 
   useEffect(() => {
     const el = box.current;
     if (!el || data.nodes.length === 0) return;
-    const label = t('graph.aria', {
+    const ariaLabel = t('graph.aria', {
       i: data.nodes.filter((x) => x.kind === 'incident').length,
       x: data.nodes.filter((x) => x.kind === 'indicator').length,
     });
+    // Раскладку «по сетям» считаем один раз и отдаём обоим рисовальщикам.
+    const separate = layout === 'networks' ? separateLayout(data) : null;
+    const label = (g: GroupBox) => labelRef.current?.(g) ?? (g.network != null ? '#' + g.network : '');
     const open = (n: GraphNode) =>
       go.current(n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label));
     const useCanvas = () => {
       const h = mountCanvasGraph(el, data, {
-        onOpen: open, focus, label,
+        onOpen: open, focus, label: ariaLabel,
         incidentColor: colorBy === 'network' ? byNetwork : undefined,
+        positions: separate?.positions, groups: separate?.groups, groupLabel: label, groupOf: separate?.groupOf,
       });
       fit.current = h.fit;
       setEngine('canvas');
@@ -143,6 +154,17 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       const el2 = el as HTMLDivElement;
       const graph = build(data, focus, colorBy);
       const n = graph.order;
+      if (separate) {
+        // Готовая раскладка по сетям: силовой расчёт не нужен. В Sigma ось Y смотрит вверх.
+        graph.forEachNode((id) => {
+          const p = separate.positions.get(id);
+          if (p) graph.mergeNodeAttributes(id, { x: p.x, y: -p.y });
+        });
+        // Мосты между сетями — красноватые.
+        graph.forEachEdge((edge, _a, s, t) => {
+          if (separate.groupOf.get(s) !== separate.groupOf.get(t)) graph.setEdgeAttribute(edge, 'color', '#6a3434');
+        });
+      }
       const settings = {
         ...forceAtlas2.inferSettings(graph),
         gravity: n > 600 ? 0.3 : 1,
@@ -150,9 +172,9 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
         slowDown: 4,
         barnesHutOptimize: n > 400,
       };
-      let layout: FA2Layout | null = null;
+      let fa2: FA2Layout | null = null;
       let timer = 0;
-      if (n <= 400) {
+      if (!separate && n <= 400) {
         // Небольшой граф раскладываем сразу, без анимации.
         forceAtlas2.assign(graph, { iterations: n < 60 ? 300 : 150, settings });
       }
@@ -181,13 +203,34 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       fit.current = () => { void renderer.getCamera().animatedReset(); };
         ready.current?.(renderer);
 
-      if (n > 400) {
+      if (!separate && n > 400) {
         // Большой граф раскладывается в фоновом потоке, страница не подвисает.
-        layout = new FA2Layout(graph, { settings });
-        layout.start();
+        fa2 = new FA2Layout(graph, { settings });
+        fa2.start();
         setArranging(true);
-        timer = window.setTimeout(() => { layout?.stop(); setArranging(false); }, Math.min(9000, 2500 + n * 2));
+        timer = window.setTimeout(() => { fa2?.stop(); setArranging(false); }, Math.min(9000, 2500 + n * 2));
       }
+
+      // Подписи сетей — слоем поверх Sigma, пересчитываются при каждом сдвиге камеры.
+      const overlay = document.createElement('div');
+      overlay.className = 'group-labels';
+      el2.append(overlay);
+      const tags = (separate?.groups ?? []).map((g) => {
+        const tag = document.createElement('span');
+        tag.textContent = label(g);
+        overlay.append(tag);
+        return { g, tag };
+      });
+      const placeTags = () => {
+        for (const { g, tag } of tags) {
+          const top = renderer.graphToViewport({ x: g.x, y: -(g.y - g.r) });
+          const left = renderer.graphToViewport({ x: g.x - g.r, y: -g.y });
+          // Подпись не шире круга сети.
+          tag.style.maxWidth = Math.max(60, 2 * (top.x - left.x)) + 'px';
+          tag.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -110%)`;
+        }
+      };
+      if (tags.length) renderer.on('afterRender', placeTags);
 
       // Наведение: подсвечиваем узел и его соседей, остальное гасим.
       let hovered: string | null = null;
@@ -215,12 +258,13 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
 
       return () => {
         window.clearTimeout(timer);
-        layout?.kill();
+        fa2?.kill();
+        overlay.remove();
         renderer.kill();
       };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, focus, colorBy]);
+  }, [data, focus, colorBy, layout]);
 
   if (data.nodes.length === 0) {
     return <div className={'viz ' + size}><div className="blank">{t('graph.empty')}</div></div>;

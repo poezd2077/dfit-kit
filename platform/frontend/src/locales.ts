@@ -114,6 +114,13 @@ export const ru = {
     matchCount: 'Связанных инцидентов: {{n}}. Подробности видит следователь.', auditOk: 'Журнал цел: {{n}} записей сходятся',
     auditBroken: 'Журнал изменён: цепочка не сходится с записи №{{n}}', auditHint: 'Каждая запись хранит отпечаток предыдущей. Изменить или удалить запись в платформе нельзя, а правка в обход запрета видна здесь.',
   },
+  gf: {
+    filters: 'Фильтры', hide: 'Скрыть', show: 'Фильтры', layout: 'Раскладка', byNetworks: 'каждая сеть отдельно', together: 'всё вместе',
+    network: 'Сеть', allNetworks: 'Все сети', minSize: 'Размер сети', sizeAll: 'любой, с одиночными', sizeFrom: 'от {{n}} инцидентов',
+    types: 'Типы признаков', status: 'Статус инцидентов', anyStatus: 'любой', hideOneOff: 'Скрыть признаки из одного инцидента',
+    reset: 'Сбросить', shown: 'Показано: инцидентов {{i}}, признаков {{x}}', empty: 'Под фильтр ничего не попало.',
+    singles: 'одиночные случаи · {{n}}', bridgeHint: 'Красный пунктир — мост: общий признак у разных сетей.', openNetwork: 'Страница сети', group: '#{{id}} · {{title}} · {{n}}',
+  },
   audit: { title: 'Журнал действий', last: 'последние 100', events: 'События', time: 'Время (UTC)', user: 'Пользователь', action: 'Действие', details: 'Детали' },
 };
 
@@ -234,6 +241,13 @@ export const en: Dict = {
     matchCount: 'Linked incidents: {{n}}. Details are visible to investigators.', auditOk: 'Log intact: {{n}} records match',
     auditBroken: 'Log altered: the chain breaks at record #{{n}}', auditHint: 'Each record stores the fingerprint of the previous one. Records cannot be changed or deleted in the platform, and a change made around that ban shows up here.',
   },
+  gf: {
+    filters: 'Filters', hide: 'Hide', show: 'Filters', layout: 'Layout', byNetworks: 'each network apart', together: 'all together',
+    network: 'Network', allNetworks: 'All networks', minSize: 'Network size', sizeAll: 'any, with single cases', sizeFrom: 'from {{n}} incidents',
+    types: 'Indicator types', status: 'Incident status', anyStatus: 'any', hideOneOff: 'Hide indicators seen in one incident only',
+    reset: 'Reset', shown: 'Shown: {{i}} incidents, {{x}} indicators', empty: 'Nothing matches the filters.',
+    singles: 'single cases · {{n}}', bridgeHint: 'Red dashes are bridges: an indicator shared by different networks.', openNetwork: 'Network page', group: '#{{id}} · {{title}} · {{n}}',
+  },
   audit: { title: 'Audit log', last: 'last 100', events: 'Events', time: 'Time (UTC)', user: 'User', action: 'Action', details: 'Details' },
 };
 
@@ -351,6 +365,13 @@ export const kk: Dict = {
     passwordSet: '{{name}} үшін құпиясөз орнатылды. Оның екі факторлы кіруі өшірілді.', restricted: 'Сіз оқиғаны иесіздендірілген түрде көріп тұрсыз: нөмірлер мен мекенжайлар ішінара жасырылған, сипаттама мен таспа тек тергеушіге қолжетімді.',
     matchCount: 'Байланысқан оқиғалар: {{n}}. Толығырақ тергеуші көреді.', auditOk: 'Журнал бүтін: {{n}} жазба сәйкес келеді',
     auditBroken: 'Журнал өзгертілген: тізбек №{{n}} жазбадан бастап сәйкес келмейді', auditHint: 'Әр жазба алдыңғысының таңбасын сақтайды. Платформада жазбаны өзгерту не жою мүмкін емес, ал тыйымды айналып өтіп жасалған түзету осы жерден көрінеді.',
+  },
+  gf: {
+    filters: 'Сүзгілер', hide: 'Жасыру', show: 'Сүзгілер', layout: 'Орналасуы', byNetworks: 'әр желі бөлек', together: 'бәрі бірге',
+    network: 'Желі', allNetworks: 'Барлық желілер', minSize: 'Желі өлшемі', sizeAll: 'кез келген, жеке жағдайлармен', sizeFrom: '{{n}} оқиғадан бастап',
+    types: 'Белгі түрлері', status: 'Оқиғалар мәртебесі', anyStatus: 'кез келген', hideOneOff: 'Бір оқиғада ғана кездесетін белгілерді жасыру',
+    reset: 'Тазарту', shown: 'Көрсетілді: {{i}} оқиға, {{x}} белгі', empty: 'Сүзгіге ештеңе сәйкес келмеді.',
+    singles: 'жеке жағдайлар · {{n}}', bridgeHint: 'Қызыл үзік сызық — көпір: әртүрлі желілерге ортақ белгі.', openNetwork: 'Желі беті', group: '#{{id}} · {{title}} · {{n}}',
   },
   audit: { title: 'Әрекеттер журналы', last: 'соңғы 100', events: 'Оқиғалар', time: 'Уақыт (UTC)', user: 'Пайдаланушы', action: 'Әрекет', details: 'Мәліметтер' },
 };

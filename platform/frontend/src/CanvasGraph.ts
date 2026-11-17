@@ -1,5 +1,6 @@
 // Запасной визуализатор на обычном canvas: работает там, где нет WebGL.
 // Силовая раскладка без сторонних библиотек; тот же вид, что у Sigma-версии.
+import type { GroupBox, Point } from './graphLayout';
 import type { GraphData, GraphNode } from './types';
 import { TYPE_COLORS } from './util';
 
@@ -9,6 +10,13 @@ export interface CanvasGraphOptions {
   onOpen?: (node: GraphNode) => void; focus?: string; label?: string;
   /** Цвет рамки инцидента (например, по номеру сети). */
   incidentColor?: (node: GraphNode) => string | undefined;
+  /** Готовые координаты: тогда силовая раскладка не запускается, узлы стоят на месте. */
+  positions?: Map<string, Point>;
+  /** Круги и подписи сетей при раскладке «каждая сеть отдельно». */
+  groups?: GroupBox[];
+  groupLabel?: (g: GroupBox) => string;
+  /** Группа каждого узла: рёбра между группами рисуются как мосты. */
+  groupOf?: Map<string, string>;
 }
 export interface CanvasGraphHandle { fit: () => void; destroy: () => void }
 
@@ -24,7 +32,10 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     box.append(canvas, tip);
     const ctx = canvas.getContext('2d')!;
 
+    const fixed = !!opts.positions;
     const nodes: SimNode[] = data.nodes.map((n, i) => {
+      const given = opts.positions?.get(n.id);
+      if (given) return { ...n, x: given.x, y: given.y, vx: 0, vy: 0 };
       const a = i * 2.399963; // золотой угол: ровная стартовая спираль
       const r = 18 * Math.sqrt(i + 1);
       return { ...n, x: Math.cos(a) * r, y: Math.sin(a) * r, vx: 0, vy: 0 };
@@ -37,7 +48,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     for (const e of edges) { near.get(e.s)!.add(e.t); near.get(e.t)!.add(e.s); }
     // На большом графе слабее тянем к центру, иначе всё сжимается в один ком.
     const GRAVITY = 0.012 * Math.min(1, 25 / Math.sqrt(nodes.length || 1));
-    placeByGroups();
+    if (!fixed) placeByGroups();
 
     // Стартовая раскладка по группам: узлы, плотно связанные между собой
     // (одна сеть мошенников), ставим рядом, а группы — по спирали от центра.
@@ -137,11 +148,35 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
       ctx.translate(W / 2 + view.x, H / 2 + view.y);
       ctx.scale(view.k, view.k);
       const lit = hover ? near.get(hover) : null;
+      // Круги сетей и их подписи — под рёбрами и узлами.
+      for (const g of opts.groups ?? []) {
+        ctx.strokeStyle = '#1f1f24';
+        ctx.lineWidth = 1 / view.k;
+        ctx.setLineDash([4 / view.k, 4 / view.k]);
+        ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, 6.2832); ctx.stroke();
+        ctx.setLineDash([]);
+        const size = Math.max(11, Math.min(16, g.r / 8)) / Math.max(0.6, view.k);
+        ctx.font = `${size}px "JetBrains Mono", "DejaVu Sans Mono", monospace`;
+        ctx.fillStyle = '#85858c';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        // Подпись не шире круга: длинное название обрезается.
+        let text = opts.groupLabel?.(g) ?? '';
+        const room = Math.max(2 * g.r, 60 / view.k);
+        while (text.length > 4 && ctx.measureText(text).width > room) text = text.slice(0, -2);
+        if (text !== (opts.groupLabel?.(g) ?? '')) text = text.trimEnd() + '…';
+        ctx.fillText(text, g.x, g.y - g.r - 4 / view.k);
+        ctx.textAlign = 'left';
+      }
       ctx.lineWidth = 1 / view.k;
       for (const e of edges) {
         const on = hover && (e.s === hover || e.t === hover);
-        ctx.strokeStyle = on ? '#8a8a92' : hover ? '#1c1c20' : shared(e.t) ? '#4a4a52' : '#2a2a2e';
+        // Мост между сетями — пунктир красноватого цвета, чтобы не путать с рёбрами внутри сети.
+        const cross = !!opts.groupOf && opts.groupOf.get(e.s.id) !== opts.groupOf.get(e.t.id);
+        ctx.strokeStyle = on ? '#8a8a92' : hover ? '#1c1c20' : cross ? '#6a3434' : shared(e.t) ? '#4a4a52' : '#2a2a2e';
+        if (cross) ctx.setLineDash([6 / view.k, 5 / view.k]);
         ctx.beginPath(); ctx.moveTo(e.s.x, e.s.y); ctx.lineTo(e.t.x, e.t.y); ctx.stroke();
+        if (cross) ctx.setLineDash([]);
       }
       const labels = view.k > 1.15 || nodes.length <= 24;
       ctx.font = 10 / view.k + 'px "JetBrains Mono", "DejaVu Sans Mono", monospace';
@@ -184,6 +219,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
       if (!nodes.length || !W) return;
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
       for (const n of nodes) { x0 = Math.min(x0, n.x); x1 = Math.max(x1, n.x); y0 = Math.min(y0, n.y); y1 = Math.max(y1, n.y); }
+      for (const g of opts.groups ?? []) { x0 = Math.min(x0, g.x - g.r); x1 = Math.max(x1, g.x + g.r); y0 = Math.min(y0, g.y - g.r - 24); y1 = Math.max(y1, g.y + g.r); }
       const k = Math.min(2.2, Math.min((W - 120) / Math.max(1, x1 - x0), (H - 90) / Math.max(1, y1 - y0)));
       view.k = Math.max(0.15, k);
       view.x = -((x0 + x1) / 2) * view.k; view.y = -((y0 + y1) / 2) * view.k;
@@ -223,7 +259,12 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     });
     canvas.addEventListener('pointermove', (ev) => {
       const p = world(ev);
-      if (drag) { drag.x = p.x; drag.y = p.y; moved = true; kick(0.3); return; }
+      if (drag) {
+        drag.x = p.x; drag.y = p.y; moved = true;
+        // При готовой раскладке двигается только этот узел, остальные стоят.
+        if (fixed) { if (!raf) draw(); } else kick(0.3);
+        return;
+      }
       if (pan) { view.x = ev.clientX - pan.x; view.y = ev.clientY - pan.y; moved = true; if (!raf) draw(); return; }
       const h = pick(p);
       if (h !== hover) { hover = h; canvas.style.cursor = h ? 'pointer' : ''; if (!raf) draw(); }
@@ -251,12 +292,18 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     }, { passive: false });
 
     // Раскладку считаем заранее, чтобы граф не «прыгал» при открытии.
-    const warm = still ? 400 : 140;
-    for (let i = 0; i < warm; i++) step();
-    if (still) alpha = 0;
-    fit();
-    kick(still ? 0 : 0.25);
-    if (still) draw();
+    if (fixed) {
+      alpha = 0;
+      fit();
+      draw();
+    } else {
+      const warm = still ? 400 : 140;
+      for (let i = 0; i < warm; i++) step();
+      if (still) alpha = 0;
+      fit();
+      kick(still ? 0 : 0.25);
+      if (still) draw();
+    }
 
     return {
       fit,

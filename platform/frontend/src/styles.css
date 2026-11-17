@@ -198,8 +198,6 @@ button:disabled { opacity: .4; cursor: default; }
 .matches { max-height: 420px; overflow-y: auto; }
 
 /* сети */
-.color-by { position: absolute; right: 120px; top: 10px; display: flex; gap: 8px; align-items: center; margin: 0; }
-.color-by select { width: auto; padding: 3px 6px; font: 11px var(--mono); }
 .net-dot { display: inline-block; width: 9px; height: 9px; margin-right: 8px; vertical-align: 0; }
 .chain { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 0; }
 .chain li { padding: 6px 0 6px 18px; border-left: 1px solid var(--line2); position: relative; }
@@ -260,3 +258,25 @@ button:disabled { opacity: .4; cursor: default; }
 .qr { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin: 10px 0; }
 .qr img { width: 180px; height: 180px; background: #fff; padding: 8px; image-rendering: pixelated; }
 .qr .key { font: 13px var(--mono); overflow-wrap: anywhere; letter-spacing: .08em; }
+
+/* подписи сетей поверх Sigma */
+.viz .group-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.viz .group-labels span { position: absolute; left: 0; top: 0; font: 11px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* панель фильтров графа */
+.graph-filters { position: absolute; left: 10px; top: 40px; width: 270px; max-height: calc(100% - 90px); overflow-y: auto; overflow-x: hidden;
+  background: rgba(7, 7, 8, .94); border: 1px solid var(--line2); z-index: 5; }
+.graph-filters.closed { width: auto; border: 0; background: none; }
+.graph-filters .toggle { width: 100%; }
+.graph-filters.closed .toggle { width: auto; }
+.graph-filters .body { padding: 10px 12px 12px; }
+.graph-filters .shown { color: var(--dim); font-size: 11px; margin-bottom: 4px; }
+.graph-filters label { margin-top: 10px; }
+.graph-filters label.check { margin: 6px 0 0; white-space: normal; align-items: flex-start; line-height: 1.35; }
+.graph-filters label.check input { margin-top: 2px; flex: none; }
+.graph-filters fieldset { border: 0; padding: 0; margin: 10px 0 0; }
+.graph-filters legend { font: 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); padding: 0; margin-bottom: 2px; }
+.graph-filters .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.graph-filters .net-link { margin-top: 6px; font-size: 12px; }
+.graph-filters select:disabled { opacity: .5; }
+@media (max-width: 700px) { .graph-filters { width: calc(100% - 20px); max-height: 55%; } }

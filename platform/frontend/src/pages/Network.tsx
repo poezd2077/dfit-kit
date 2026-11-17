@@ -78,7 +78,7 @@ export default function NetworkPage() {
             </div>
           </Panel>
         </div>
-        <Panel title={t('net.graph')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
+        <Panel title={t('net.graph')} right={<Link to={'/graph?net=' + net.id}>{t('inc.wholeGraph')} →</Link>}>
           <GraphView key={id} data={graph} size="mid" />
         </Panel>
       </div>
