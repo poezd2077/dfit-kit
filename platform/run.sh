@@ -19,6 +19,20 @@ mode="${1:-run}"
 
 rand() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+# OSINT Service (Python) живёт в своём окружении services/osint/.venv.
+# Ставится один раз и обновляется, когда меняется requirements.txt. Не вышло — платформа работает без него.
+OSINT_PY=services/osint/.venv/bin/python
+osint_env() {
+  local dir=services/osint stamp=services/osint/.venv/.requirements
+  if [ -x "$OSINT_PY" ] && cmp -s "$dir/requirements.txt" "$stamp"; then return 0; fi
+  echo "Готовлю окружение OSINT Service…"
+  if command -v uv >/dev/null; then
+    uv venv -q "$dir/.venv" && uv pip install -q --python "$OSINT_PY" -r "$dir/requirements.txt"
+  else
+    python3 -m venv "$dir/.venv" && "$OSINT_PY" -m pip install -q -r "$dir/requirements.txt"
+  fi && cp "$dir/requirements.txt" "$stamp"
+}
+
 # .env: пароль базы, токен сервисов, почта админа. Создаётся один раз.
 if [ ! -f .env ]; then
   admin=""
@@ -92,6 +106,7 @@ case "$mode" in
     psql_db tip -c "DROP DATABASE IF EXISTS tip_test" -c "CREATE DATABASE tip_test"
     TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
     (cd services/analyzer && python3 -B -m unittest -q test_analysis)
+    osint_env && (cd services/osint && .venv/bin/python -B -m unittest -q test_service)
     (cd frontend && { [ -d node_modules ] || npm ci --no-fund --no-audit; } && npm run typecheck && npm test); exit $? ;;
   import-sqlite)
     src="${2:-data/tip.db}"
@@ -136,6 +151,12 @@ if [ "$mode" != "core" ]; then
   "$BIN/tip-search-service" & pids+=($!)
   "$BIN/tip-graph-service" & pids+=($!)
   python3 services/analyzer/service.py & pids+=($!)
+  if osint_env; then
+    # Поиск упоминаний работает, только если в .env указан поисковик: OSINT_SEARXNG_URL или OSINT_BRAVE_API_KEY.
+    "$OSINT_PY" -B services/osint/service.py & pids+=($!)
+  else
+    echo "OSINT Service не запущен: не удалось подготовить окружение (нужен uv или python3-venv)."
+  fi
 fi
 
 if [ "$mode" = "demo" ]; then

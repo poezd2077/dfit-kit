@@ -2472,8 +2472,10 @@ async fn indicator_page(State(st): State<AppState>, user: AuthUser, Query(p): Qu
         Some(h) => load_enrichments(&st.db, std::slice::from_ref(h)).await?.get(h).cloned(),
         None => None,
     };
+    let osint = if p.kind == "phone" { load_osint(&st.db, &p.value).await? } else { None };
     ok(json!({
         "success": true,
+        "osint": osint,
         "indicator": { "type": p.kind, "value": p.value, "sha256": sha, "host": host },
         "incidents": incidents,
         "related": related,
@@ -2613,6 +2615,303 @@ async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e)
     audit(&mut db, Some(user.id), "indicator.enrich", &host).await;
     let stored = load_enrichments(&st.db, std::slice::from_ref(&host)).await?;
     ok(json!({ "success": true, "host": host, "enrichment": stored.get(&host) }))
+}
+
+// ---------- проверка номеров (OSINT Service) ----------
+
+/// Сколько номеров за один проход получают офлайн-анализ.
+const OSINT_OFFLINE_BATCH: i64 = 100;
+/// Упоминания ищем только у номеров, которые офлайн-разбор признал существующими.
+const VALID_PHONE: &str = r#"p.offline::jsonb -> 'findings' @> '[{"attribute": "phone.valid", "value": true}]'"#;
+/// Повторно искать упоминания номера не чаще, чем раз в столько дней.
+const OSINT_RECHECK_DAYS: i64 = 30;
+
+async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT value FROM settings WHERE key = $1").bind(key).fetch_optional(db).await?)
+}
+
+async fn set_setting(c: &mut PgConnection, key: &str, value: &str) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+struct OsintSettings {
+    /// Искать упоминания автоматически. По умолчанию выключено: это внешние запросы.
+    mentions_enabled: bool,
+    daily_limit: i64,
+    /// Автоматически проверяются только номера, которые встречаются хотя бы в стольких инцидентах.
+    min_incidents: i64,
+}
+
+async fn osint_settings(db: &PgPool) -> Result<OsintSettings, ApiError> {
+    let num = |v: Option<String>, d: i64| v.and_then(|x| x.parse().ok()).unwrap_or(d);
+    Ok(OsintSettings {
+        mentions_enabled: setting(db, "osint.mentions_enabled").await?.as_deref() == Some("true"),
+        daily_limit: num(setting(db, "osint.daily_limit").await?, 20),
+        min_incidents: num(setting(db, "osint.min_incidents").await?, 2),
+    })
+}
+
+async fn store_offline(db: &PgPool, phone: &str, result: &Value) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO phone_osint (phone, offline, offline_at) VALUES ($1, $2, now())
+         ON CONFLICT (phone) DO UPDATE SET offline = excluded.offline, offline_at = now()",
+    )
+    .bind(phone)
+    .bind(result.to_string())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn store_mentions(db: &PgPool, phone: &str, result: &Value, by: Option<i64>) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO phone_osint (phone, mentions, mentions_at, mentions_by) VALUES ($1, $2, now(), $3)
+         ON CONFLICT (phone) DO UPDATE SET mentions = excluded.mentions, mentions_at = now(), mentions_by = $3",
+    )
+    .bind(phone)
+    .bind(result.to_string())
+    .bind(by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn service_alive(st: &AppState) -> bool {
+    let Some(url) = service_url(st, "osint-service").await else { return false };
+    matches!(st.http.get(format!("{url}/api/v1/health")).timeout(Duration::from_secs(3)).send().await, Ok(r) if r.status().is_success())
+}
+
+/// Почему поиск упоминаний не выполнялся (пустая строка — выполнялся).
+fn mentions_skipped(v: &Value) -> Option<String> {
+    if v["ran"].as_array().is_some_and(|r| !r.is_empty()) {
+        return None;
+    }
+    let why: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|s| s["reason"].as_str()).collect();
+    Some(if why.is_empty() { "поиск упоминаний не выполнялся".into() } else { why.join("; ") })
+}
+
+/// Ответ сервиса без служебных полей — то, что сохраняем.
+fn osint_result(v: &Value) -> Value {
+    json!({
+        "findings": v["findings"], "limitations": v["limitations"], "errors": v["errors"],
+        "ran": v["ran"], "skipped": v["skipped"], "hidden_ephemeral": v["hidden_ephemeral"],
+    })
+}
+
+/// Один проход фоновой проверки. Берёт номера только из таблицы индикаторов — то есть
+/// только те, что уже есть в базе платформы. Возвращает (офлайн-проверок, поисков упоминаний).
+pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
+    if service_url(st, "osint-service").await.is_none() {
+        return Ok((0, 0));
+    }
+    // 1. Офлайн-анализ: без сети, для всех номеров базы.
+    let fresh: Vec<String> = sqlx::query_scalar(
+        "SELECT x.value FROM indicators x
+         LEFT JOIN phone_osint p ON p.phone = x.value
+         WHERE x.type = 'phone' AND p.offline_at IS NULL
+         GROUP BY x.value ORDER BY COUNT(DISTINCT x.incident_id) DESC, x.value LIMIT $1",
+    )
+    .bind(OSINT_OFFLINE_BATCH)
+    .fetch_all(&st.db)
+    .await?;
+    let mut offline = 0;
+    for phone in fresh {
+        let v = match call_service_within(st, "osint-service", "/phone/analyze", &json!({ "phone": phone }), Duration::from_secs(10)).await {
+            Some(v) => osint_result(&v),
+            // Сервис жив, но номер не разобрал (например, неверный номер) — запоминаем, чтобы он не держал очередь.
+            None if service_alive(st).await => json!({ "findings": [], "limitations": [], "errors": ["OSINT Service не смог разобрать номер"],
+                                                       "ran": [], "skipped": [], "hidden_ephemeral": 0 }),
+            None => break, // сервис не отвечает — попробуем в следующий раз
+        };
+        store_offline(&st.db, &phone, &v).await?;
+        offline += 1;
+    }
+
+    // 2. Поиск упоминаний: внешние запросы, только если администратор включил,
+    //    только для номеров из нескольких инцидентов и в пределах дневного лимита.
+    let cfg = osint_settings(&st.db).await?;
+    if !cfg.mentions_enabled {
+        return Ok((offline, 0));
+    }
+    let today: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM phone_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL",
+    )
+    .fetch_one(&st.db)
+    .await?;
+    if today >= cfg.daily_limit {
+        return Ok((offline, 0));
+    }
+    let next: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT x.value FROM indicators x
+         LEFT JOIN phone_osint p ON p.phone = x.value
+         WHERE x.type = 'phone' AND {VALID_PHONE}
+           AND (p.mentions_at IS NULL OR p.mentions_at < now() - make_interval(days => $2::int))
+         GROUP BY x.value
+         HAVING COUNT(DISTINCT x.incident_id) >= $1
+         ORDER BY COUNT(DISTINCT x.incident_id) DESC, x.value LIMIT 1"
+    ))
+    .bind(cfg.min_incidents)
+    .bind(OSINT_RECHECK_DAYS as i32)
+    .fetch_optional(&st.db)
+    .await?;
+    let Some(phone) = next else { return Ok((offline, 0)) };
+    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &json!({ "phone": phone }), Duration::from_secs(300)).await
+    else {
+        return Ok((offline, 0));
+    };
+    if mentions_skipped(&v).is_some() {
+        return Ok((offline, 0)); // поисковик не настроен — номер не помечаем проверенным
+    }
+    store_mentions(&st.db, &phone, &osint_result(&v), None).await?;
+    let mut db = st.db.acquire().await?;
+    let found = v["findings"].as_array().map_or(0, |f| f.iter().filter(|x| x["attribute"] == "mention.phone").count());
+    audit(&mut db, None, "osint.mentions", &format!("{phone}: упоминаний {found} (автоматически)")).await;
+    Ok((offline, 1))
+}
+
+/// Фоновая проверка номеров раз в 20 секунд.
+pub async fn osint_loop(st: AppState) {
+    loop {
+        if let Err(e) = osint_tick(&st).await {
+            eprintln!("[osint] {}", e.message);
+        }
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    }
+}
+
+async fn load_osint(db: &PgPool, phone: &str) -> Result<Option<Value>, ApiError> {
+    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT p.offline, {off}, p.mentions, {men}, u.username FROM phone_osint p
+         LEFT JOIN users u ON u.id = p.mentions_by WHERE p.phone = $1",
+        off = ts("p.offline_at"),
+        men = ts("p.mentions_at")
+    ))
+    .bind(phone)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(offline, offline_at, mentions, mentions_at, by)| {
+        let parse = |t: Option<String>| t.and_then(|x| serde_json::from_str::<Value>(&x).ok());
+        json!({
+            "offline": parse(offline), "offline_at": offline_at,
+            "mentions": parse(mentions), "mentions_at": mentions_at,
+            "mentions_by": if mentions_at.is_some() { json!(by.unwrap_or_else(|| "автоматически".into())) } else { Value::Null },
+        })
+    }))
+}
+
+#[derive(Deserialize)]
+struct OsintIn {
+    value: String,
+}
+
+/// Проверить номер сейчас (по кнопке следователя): офлайн-анализ и поиск упоминаний.
+/// Проверяются только номера, которые есть в базе платформы.
+async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
+    user.require_staff()?;
+    let phone = normalize("phone", &o.value).map_err(ApiError::bad)?;
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = 'phone' AND value = $1)")
+        .bind(&phone)
+        .fetch_one(&st.db)
+        .await?;
+    if !known {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого номера нет в базе: проверяются только номера из инцидентов"));
+    }
+    let unavailable = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен");
+    let body = json!({ "phone": phone });
+    let v = call_service_within(&st, "osint-service", "/phone/analyze", &body, Duration::from_secs(10)).await.ok_or_else(unavailable)?;
+    store_offline(&st.db, &phone, &osint_result(&v)).await?;
+    let v = call_service_within(&st, "osint-service", "/phone/mentions", &body, Duration::from_secs(300)).await.ok_or_else(unavailable)?;
+    if let Some(why) = mentions_skipped(&v) {
+        // Офлайн-сведения уже сохранены; прежний результат поиска не затираем.
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", format!("Сведения о номере обновлены, но поиск упоминаний не выполнялся: {why}")));
+    }
+    store_mentions(&st.db, &phone, &osint_result(&v), Some(user.id)).await?;
+    let mut db = st.db.acquire().await?;
+    audit(&mut db, Some(user.id), "osint.check", &phone).await;
+    ok(json!({ "success": true, "osint": load_osint(&st.db, &phone).await? }))
+}
+
+async fn get_osint_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_admin()?;
+    let cfg = osint_settings(&st.db).await?;
+    let url = service_url(&st, "osint-service").await;
+    let health = match &url {
+        Some(u) => match st.http.get(format!("{u}/api/v1/health")).send().await {
+            Ok(r) => r.json::<Value>().await.ok(),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let db = st.db.clone();
+    let count = |sql: &'static str| {
+        let db = db.clone();
+        async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(&db).await }
+    };
+    let phones = count("SELECT COUNT(DISTINCT value) FROM indicators WHERE type = 'phone'").await?;
+    let offline = count("SELECT COUNT(*) FROM phone_osint WHERE offline_at IS NOT NULL").await?;
+    let mentions = count("SELECT COUNT(*) FROM phone_osint WHERE mentions_at IS NOT NULL").await?;
+    let today = count("SELECT COUNT(*) FROM phone_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL").await?;
+    let candidates: i64 = sqlx::query_scalar(
+        &format!("SELECT COUNT(*) FROM (SELECT x.value FROM indicators x JOIN phone_osint p ON p.phone = x.value
+         WHERE x.type = 'phone' AND {VALID_PHONE}
+         GROUP BY x.value HAVING COUNT(DISTINCT x.incident_id) >= $1) AS t"),
+    )
+    .bind(cfg.min_incidents)
+    .fetch_one(&st.db)
+    .await?;
+    ok(json!({
+        "success": true,
+        "mentions_enabled": cfg.mentions_enabled, "daily_limit": cfg.daily_limit, "min_incidents": cfg.min_incidents,
+        "service_up": health.is_some(),
+        "mentions_available": health.as_ref().is_some_and(|h| h["mentions_available"] == true),
+        "mentions_reason": health.as_ref().map(|h| h["mentions_reason"].clone()),
+        "phones": phones, "offline_checked": offline, "mentions_checked": mentions,
+        "mentions_today": today, "candidates": candidates,
+    }))
+}
+
+#[derive(Deserialize)]
+struct OsintSettingsIn {
+    mentions_enabled: Option<bool>,
+    daily_limit: Option<i64>,
+    min_incidents: Option<i64>,
+}
+
+async fn set_osint_settings(State(st): State<AppState>, user: AuthUser, ApiJson(p): ApiJson<OsintSettingsIn>) -> ApiResult {
+    user.require_admin()?;
+    if p.daily_limit.is_some_and(|n| !(1..=500).contains(&n)) {
+        return Err(ApiError::bad("Лимит в сутки: от 1 до 500"));
+    }
+    if p.min_incidents.is_some_and(|n| !(1..=50).contains(&n)) {
+        return Err(ApiError::bad("Порог: от 1 до 50 инцидентов"));
+    }
+    let mut tx = st.db.begin().await?;
+    let mut changed = Vec::new();
+    if let Some(on) = p.mentions_enabled {
+        set_setting(&mut tx, "osint.mentions_enabled", if on { "true" } else { "false" }).await?;
+        changed.push(format!("автопоиск упоминаний {}", if on { "включён" } else { "выключен" }));
+    }
+    if let Some(n) = p.daily_limit {
+        set_setting(&mut tx, "osint.daily_limit", &n.to_string()).await?;
+        changed.push(format!("лимит {n} в сутки"));
+    }
+    if let Some(n) = p.min_incidents {
+        set_setting(&mut tx, "osint.min_incidents", &n.to_string()).await?;
+        changed.push(format!("порог {n} инцидентов"));
+    }
+    if !changed.is_empty() {
+        audit(&mut tx, Some(user.id), "osint.settings", &changed.join(", ")).await;
+    }
+    tx.commit().await?;
+    ok(json!({ "success": true }))
 }
 
 // ---------- сети мошенников (Graph Engine) ----------
@@ -3008,6 +3307,8 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/search", get(search))
         .route("/indicator", get(indicator_page))
         .route("/indicator/enrich", post(enrich_indicator))
+        .route("/indicator/osint", post(osint_check))
+        .route("/settings/osint", get(get_osint_settings).patch(set_osint_settings))
         .route("/extract", post(extract_indicators))
         .route("/graph", get(graph))
         .route("/networks", get(list_networks))
@@ -3034,6 +3335,16 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
 #[cfg(test)]
 mod tests {
     use super::normalize;
+
+    #[test]
+    fn skipped_mention_search_is_recognized() {
+        use serde_json::json;
+        let ran = json!({ "ran": ["mentions.phone"], "skipped": [] });
+        assert_eq!(super::mentions_skipped(&ran), None);
+        let none = json!({ "ran": [], "skipped": [{ "module": "mentions.phone", "reason": "нет поискового провайдера" },
+                                                  { "module": "mentions.telegram", "reason": "нет каналов" }] });
+        assert_eq!(super::mentions_skipped(&none).as_deref(), Some("нет поискового провайдера; нет каналов"));
+    }
 
     #[test]
     fn phone_forms_match() {

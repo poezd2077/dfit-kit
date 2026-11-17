@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { get, patch, post } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import type { AuditCheck, AuditEntry, Role, Service, User } from '../types';
+import type { AuditCheck, AuditEntry, OsintSettings, Role, Service, User } from '../types';
 import { Dash, Empty, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
 
 const ROLES: Role[] = ['admin', 'investigator', 'user'];
@@ -46,6 +46,7 @@ export function ServicesPage() {
           ) : <Empty>{t('svcs.empty')}</Empty>}
         </Panel>
         <p className="note">{t('svcs.note')}</p>
+        <OsintSettingsPanel />
         <Panel title={t('svcs.manual')} flush={false}>
           <form onSubmit={add}>
             <div className="row">
@@ -57,6 +58,36 @@ export function ServicesPage() {
         </Panel>
       </div>
     </div>
+  );
+}
+
+function OsintSettingsPanel() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ['osint-settings'], queryFn: () => get<OsintSettings>('/settings/osint'), refetchInterval: 15_000 });
+  if (!data) return null;
+  const save = async (change: Partial<Pick<OsintSettings, 'mentions_enabled' | 'daily_limit' | 'min_incidents'>>) => {
+    try { await patch('/settings/osint', change); toast.show(t('osint.saved')); } catch (e) { toast.error(e); }
+    await qc.invalidateQueries({ queryKey: ['osint-settings'] });
+  };
+  const num = (v: string, f: (n: number) => void) => { const n = parseInt(v, 10); if (Number.isFinite(n)) f(n); };
+  return (
+    <Panel title={t('osint.settings')} right={<ServiceTag status={data.service_up ? 'up' : 'down'} />} flush={false}>
+      <dl className="facts">
+        <dt>{t('osint.phones')}</dt><dd className="mono">{data.phones}</dd>
+        <dt>{t('osint.analyzed')}</dt><dd className="mono">{data.offline_checked} / {data.phones}</dd>
+        <dt>{t('osint.searchedCount')}</dt><dd className="mono">{data.mentions_checked} · {t('osint.today', { n: data.mentions_today, limit: data.daily_limit })}</dd>
+        <dt>{t('osint.candidates')}</dt><dd className="mono">{data.candidates}</dd>
+        <dt>{t('osint.provider')}</dt><dd>{data.mentions_available ? <span className="tag up">{t('osint.ready')}</span> : <span className="dim">{data.mentions_reason ?? t('osint.noService')}</span>}</dd>
+      </dl>
+      <div className="row" style={{ marginTop: 12 }}>
+        <label className="check"><input type="checkbox" checked={data.mentions_enabled} onChange={(e) => void save({ mentions_enabled: e.target.checked })} /> {t('osint.auto')}</label>
+        <div><label htmlFor="ol">{t('osint.limit')}</label><input id="ol" type="number" min={1} max={500} defaultValue={data.daily_limit} key={'l' + data.daily_limit} onBlur={(e) => num(e.target.value, (n) => n !== data.daily_limit && void save({ daily_limit: n }))} /></div>
+        <div><label htmlFor="om">{t('osint.threshold')}</label><input id="om" type="number" min={1} max={50} defaultValue={data.min_incidents} key={'m' + data.min_incidents} onBlur={(e) => num(e.target.value, (n) => n !== data.min_incidents && void save({ min_incidents: n }))} /></div>
+      </div>
+      <p className="note">{t('osint.settingsHint')}</p>
+    </Panel>
   );
 }
 

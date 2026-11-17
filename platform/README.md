@@ -26,6 +26,7 @@
 - **Разбор текста жалобы:** кнопка «Найти индикаторы в тексте» достаёт из описания телефоны, ссылки, сайты, почту, ники и карты (карта — только первые и последние четыре цифры) и называет приёмы мошенников: «просят код из СМС», «торопят».
 - **Оценка угрозы:** балл от 0 до 100 по правилам, с причинами: приёмы в тексте, адрес-подделка, молодой домен, связи с другими инцидентами, размер сети.
 - **Сведения о сайте:** по кнопке следователя платформа запрашивает дату регистрации, регистратора, серверы имён и IP-адреса домена (DNS и RDAP) и сохраняет ответ.
+- **Сведения о номере (OSINT Service):** платформа сама проверяет номера, которые уже есть в базе. Офлайн-разбор (страна, тип, оператор по номерному диапазону) идёт для всех номеров и наружу ничего не отправляет. Поиск упоминаний в открытых источниках (поисковик SearXNG или Brave, публичный поиск Telegram) включает администратор: он идёт только для номеров из нескольких инцидентов и не чаще дневного лимита. Следователь может проверить номер кнопкой. Сервис построен на [Personal OSINT Toolkit](services/osint/vendor/VENDOR.md), добавленном с согласия автора.
 - **Описание сети словами** — составляется по шаблону из данных сети.
 - **Ведение случаев:** следователь, приоритет, срок и теги у каждого инцидента; лента событий с комментариями; фильтр «только мои».
 - **Уведомления:** вам назначили инцидент, к нему оставили комментарий, вашу заявку приняли или отклонили.
@@ -52,13 +53,15 @@ flowchart TB
   REG -->|"HTTP · JSON + X-Service-Token"| G["tip-graph-service :8103<br/>сети, ключевые узлы, пути"]
   REG -->|"HTTP · JSON + X-Service-Token"| A["analyzer-service :8104 (Python)<br/>разбор текста, оценка угрозы, сведения о домене"]
   A -.->|"только имя домена,<br/>по кнопке следователя"| EXT["DNS · RDAP"]
+  REG -->|"HTTP · JSON + X-Service-Token"| O["osint-service :8105 (Python)<br/>сведения о номерах"]
+  O -.->|"только номер из базы,<br/>если включил админ"| EXT2["SearXNG / Brave · t.me"]
 ```
 
 - Микросервисы не ходят в базу: ядро присылает им нужные данные.
 - Сервисы регистрируются в ядре сами, ядро проверяет их каждые 10 секунд.
 - Если сервис упал, ядро работает без него: хеш считает само, связи ищет только точные, сетью считает всё, что связано общими индикаторами; разбора текста и оценки угрозы в это время нет.
-- Сервисы пишутся на разных языках: четыре на Rust, Analyzer — на Python (только стандартная библиотека).
-- Наружу платформа обращается в одном месте: Analyzer запрашивает сведения о домене, и только когда следователь нажал кнопку. Для зарезервированных зон (`.test`, `.example`) запрос не отправляется.
+- Сервисы пишутся на разных языках: четыре на Rust, Analyzer и OSINT — на Python.
+- Наружу платформа обращается в двух местах: Analyzer запрашивает сведения о домене, когда следователь нажал кнопку (для зон `.test`, `.example` запрос не отправляется); OSINT Service ищет упоминания номера — по кнопке следователя или автоматически, если администратор включил это на странице «Сервисы». Без настроенного поисковика (`OSINT_SEARXNG_URL` или `OSINT_BRAVE_API_KEY` в `.env`) поиск упоминаний не выполняется вовсе.
 
 ## Быстрый старт
 
@@ -112,6 +115,7 @@ services/hash/     Hash Service
 services/search/   Search Service: точные совпадения, похожие домены, общий сайт
 services/graph/    Graph Engine: сети (Louvain), вес индикаторов (посредничество), мосты, кратчайший путь
 services/analyzer/ Analyzer Service на Python: разбор текста, оценка угрозы, описание сети, DNS и RDAP
+services/osint/    OSINT Service на Python: сведения о номерах; vendor/ — Personal OSINT Toolkit без изменений
 frontend/          веб-клиент: React + TypeScript + Vite; сборку из frontend/dist раздаёт ядро
 scripts/           генератор тестовых данных
 docs/              записи о решениях
@@ -150,6 +154,8 @@ docker-compose.prod.yml, deploy/ HTTPS через Caddy, инструкция п
 | GET | `/api/v1/search?q=` · `/indicator?type=&value=` · `/graph` | следователь | поиск, индикатор, граф |
 | POST | `/api/v1/extract` | вошедший | найти индикаторы и приёмы мошенников в тексте |
 | POST | `/api/v1/indicator/enrich` | следователь | запросить сведения о домене (DNS, RDAP) и сохранить |
+| POST | `/api/v1/indicator/osint` | следователь | `{"value"}` — проверить номер из базы сейчас: офлайн-разбор и поиск упоминаний |
+| GET, PATCH | `/api/v1/settings/osint` | админ | автопоиск упоминаний, лимит в сутки, порог инцидентов; счётчики проверок |
 | GET | `/api/v1/networks` · `/networks/{id}` | следователь | список сетей и мостов · сеть: инциденты, индикаторы с весом, граф |
 | GET | `/api/v1/path?from=i:1&to=i:9` | следователь | кратчайшая цепочка между двумя узлами графа |
 | GET, PATCH | `/api/v1/users[/{id}]` | админ | учётные записи · смена роли |
@@ -175,6 +181,8 @@ docker-compose.prod.yml, deploy/ HTTPS через Caddy, инструкция п
 | ядро → analyzer | `POST /api/v1/threat/score` | `{title, description, indicators, matches, network_size, enrichments}` → `{score, level, reasons}` |
 | ядро → analyzer | `POST /api/v1/threat/summary` | данные сети → `{"summary"}` |
 | ядро → analyzer | `POST /api/v1/enrich/domain` | `{"domain"}` → `{"result": {registered, age_days, registrar, nameservers, addresses}}` |
+| ядро → osint | `POST /api/v1/phone/analyze` | `{"phone"}` → `{findings, limitations, errors, ran, skipped}` — без сети |
+| ядро → osint | `POST /api/v1/phone/mentions` | `{"phone"}` → то же; внешние запросы к поисковику и t.me |
 
 </details>
 
@@ -191,7 +199,9 @@ docker-compose.prod.yml, deploy/ HTTPS через Caddy, инструкция п
 | `TIP_TRUST_PROXY` | выключено | `1` — ядро стоит за обратным прокси и берёт адрес клиента из `X-Forwarded-For` |
 | `TIP_DOMAIN`, `TIP_HTTPS_PORT`, `TIP_HTTP_PORT` | —, `443`, `80` | домен и порты для `./run.sh prod` |
 | `TIP_DB_PASSWORD`, `TIP_DB_PORT` | из `.env`, `5433` | пароль и порт PostgreSQL на этом компьютере |
-| `SERVICE_ADDR`, `SERVICE_URL`, `TIP_CORE_URL` | `:8101` … `:8104` | где сервис слушает, как до него достучаться ядру, адрес ядра |
+| `SERVICE_ADDR`, `SERVICE_URL`, `TIP_CORE_URL` | `:8101` … `:8105` | где сервис слушает, как до него достучаться ядру, адрес ядра |
+| `OSINT_SEARXNG_URL` или `OSINT_BRAVE_API_KEY` | не задано | поисковик для поиска упоминаний номера; без него работает только офлайн-разбор |
+| `OSINT_DEFAULT_REGION` | `KZ` | страна для номеров без кода страны |
 
 </details>
 
@@ -224,7 +234,7 @@ title,description,indicators,priority,tags
 
 ## Стек
 
-Ядро и четыре сервиса: Rust · axum 0.8 · tokio · sqlx + PostgreSQL 17 · argon2 · reqwest · Docker Compose. Analyzer Service: Python 3, стандартная библиотека.
+Ядро и четыре сервиса: Rust · axum 0.8 · tokio · sqlx + PostgreSQL 17 · argon2 · reqwest · Docker Compose. Analyzer Service: Python 3, стандартная библиотека. OSINT Service: Python 3 · phonenumbers · httpx · pydantic (ставится в `services/osint/.venv` через uv при первом запуске).
 
 Веб-клиент: React 19 · TypeScript · Vite · TanStack Query и Table · Sigma.js + graphology (ForceAtlas2) · Recharts · i18next.
 

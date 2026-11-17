@@ -1022,3 +1022,108 @@ async fn responses_carry_security_headers() {
         assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer", "{path}");
     }
 }
+
+/// Поддельный OSINT Service: запоминает, какие номера у него спрашивали.
+async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> String {
+    let a1 = asked.clone();
+    let stub = Router::new()
+        .route("/api/v1/phone/analyze", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
+            a1.lock().unwrap().push(format!("analyze {}", b["phone"].as_str().unwrap()));
+            if b["phone"] == "+70000000000" {
+                let err = json!({ "success": false, "error": { "code": "bad_request", "message": "неверный номер" } });
+                return (StatusCode::BAD_REQUEST, axum::Json(err));
+            }
+            (StatusCode::OK, axum::Json(json!({ "success": true, "phone": b["phone"], "findings": [
+                { "module": "phone.numbering", "attribute": "phone.region", "value": "KZ", "confidence": "high" },
+                { "module": "phone.numbering", "attribute": "phone.valid", "value": true, "confidence": "high" } ],
+                "limitations": [], "errors": [], "ran": ["phone.numbering"], "skipped": [], "hidden_ephemeral": 0 })))
+        }))
+        .route("/api/v1/phone/mentions", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
+            asked.lock().unwrap().push(format!("mentions {}", b["phone"].as_str().unwrap()));
+            axum::Json(json!({ "success": true, "phone": b["phone"], "findings": [
+                { "module": "mentions.phone", "attribute": "mention.phone",
+                  "value": { "url": "https://ads.test/1", "title": "Объявление" }, "confidence": "medium" } ],
+                "limitations": [], "errors": [], "ran": ["mentions.phone"], "skipped": [], "hidden_ephemeral": 1 }))
+        }))
+        .route("/api/v1/health", axum::routing::get(|| async {
+            axum::Json(json!({ "success": true, "mentions_available": true, "mentions_reason": null }))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn phones_from_the_database_are_checked_by_osint_service() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (admin, inv, citizen) = three_roles(&app).await;
+    // +77001112233 — в двух инцидентах, +77005556677 — в одном.
+    // +70000000000 сервис не разбирает; он первый в очереди, но не должен её держать.
+    for inds in [
+        json!([{ "type": "phone", "value": "+77001112233" }, { "type": "phone", "value": "+70000000000" }]),
+        json!([{ "type": "phone", "value": "+77001112233" }, { "type": "phone", "value": "+77005556677" }, { "type": "phone", "value": "+70000000000" }]),
+        json!([{ "type": "phone", "value": "+70000000000" }]),
+    ] {
+        let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(json!({ "title": "Звонок", "indicators": inds }))).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+
+    // Без сервиса проверка ничего не делает, кнопка честно сообщает о недоступности.
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (0, 0));
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "+77001112233" }))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = fake_osint_service(asked.clone()).await;
+    assert_eq!(register_named(&app, "osint-service", &url).await, StatusCode::OK);
+
+    // Офлайн-анализ — для всех номеров базы; поиск упоминаний по умолчанию выключен.
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (3, 0));
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (0, 0), "повторно не проверяет");
+    assert_eq!(*asked.lock().unwrap(), ["analyze +70000000000", "analyze +77001112233", "analyze +77005556677"]);
+
+    // Настройки меняет только администратор.
+    let on = json!({ "mentions_enabled": true, "daily_limit": 1 });
+    let (s, _) = call(&app, "PATCH", "/api/v1/settings/osint", Some(&inv), Some(on.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "PATCH", "/api/v1/settings/osint", Some(&admin), Some(json!({ "daily_limit": 0 }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, "PATCH", "/api/v1/settings/osint", Some(&admin), Some(on)).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Упоминания ищутся только для номера из двух инцидентов, и не больше лимита в сутки.
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (0, 1));
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (0, 0), "лимит исчерпан");
+    assert_eq!(asked.lock().unwrap().last().unwrap(), "mentions +77001112233");
+    assert!(!asked.lock().unwrap().iter().any(|a| a == "mentions +77005556677"));
+
+    let (_, v) = call(&app, "GET", "/api/v1/settings/osint", Some(&admin), None).await;
+    assert_eq!((v["mentions_enabled"].clone(), v["service_up"].clone(), v["mentions_available"].clone()), (json!(true), json!(true), json!(true)));
+    assert_eq!((v["phones"].clone(), v["offline_checked"].clone(), v["mentions_today"].clone(), v["candidates"].clone()), (json!(3), json!(3), json!(1), json!(1)));
+    assert!(!asked.lock().unwrap().iter().any(|a| a == "mentions +70000000000"), "неверный номер наружу не уходит");
+
+    // Результат виден на странице номера.
+    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=phone&value=%2B77001112233", Some(&inv), None).await;
+    assert_eq!(v["osint"]["offline"]["findings"][0]["value"], "KZ");
+    assert_eq!(v["osint"]["mentions"]["findings"][0]["value"]["url"], "https://ads.test/1");
+    assert_eq!(v["osint"]["mentions_by"], "автоматически");
+
+    // Следователь может проверить номер сам — но только номер из базы.
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&citizen), Some(json!({ "value": "+77005556677" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "+77009998877" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "value": "8 700 555 66 77" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["osint"]["mentions_by"], "sledovatel");
+    assert!(!asked.lock().unwrap().iter().any(|a| a.contains("+77009998877")), "чужие номера не уходят в сервис");
+
+    // Всё записано в журнал.
+    let (_, v) = call(&app, "GET", "/api/v1/audit", Some(&admin), None).await;
+    let actions: Vec<String> = v["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
+    for a in ["osint.settings", "osint.mentions", "osint.check"] {
+        assert!(actions.iter().any(|x| x == a), "нет {a} в журнале: {actions:?}");
+    }
+}

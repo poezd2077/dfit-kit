@@ -7,6 +7,7 @@ import { useAuth } from '../auth';
 import { useToast } from '../toast';
 import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
+import { PhoneOsintPanel } from '../PhoneOsint';
 import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
@@ -99,6 +100,7 @@ export function IndicatorPage() {
               )}
             </Panel>
           )}
+          {type === 'phone' && <PhoneOsintPanel value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>
         </div>
         <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>

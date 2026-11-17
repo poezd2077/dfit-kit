@@ -66,6 +66,7 @@ export interface SearchResult {
 export interface IndicatorPage {
   indicator: { type: IndicatorType; value: string; sha256: string; host: string | null };
   enrichment: Enrichment | null;
+  osint?: PhoneOsint | null;
   incidents: { id: number; title: string; status: IncidentStatus; created_at: string }[];
   related: { type: IndicatorType; value: string; incidents: number }[];
 }
@@ -95,3 +96,21 @@ export interface NetworkDetail {
   summary: string | null;
 }
 export interface PathResult { path: GraphNode[] | null; source: AnalysisSource }
+
+export interface OsintFinding {
+  module: string; attribute: string; value: unknown; confidence?: string;
+  source?: string | null; url?: string | null; evidence?: string | null; observed_at?: string | null;
+}
+export interface OsintRun {
+  findings: OsintFinding[]; limitations: string[]; errors: string[];
+  ran: string[]; skipped: { module: string; reason: string }[]; hidden_ephemeral: number;
+}
+export interface PhoneOsint {
+  offline: OsintRun | null; offline_at: string | null;
+  mentions: OsintRun | null; mentions_at: string | null; mentions_by: string | null;
+}
+export interface OsintSettings {
+  mentions_enabled: boolean; daily_limit: number; min_incidents: number;
+  service_up: boolean; mentions_available: boolean; mentions_reason: string | null;
+  phones: number; offline_checked: number; mentions_checked: number; mentions_today: number; candidates: number;
+}

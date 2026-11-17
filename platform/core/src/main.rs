@@ -73,6 +73,7 @@ async fn main() {
     let trust_proxy = env::var("TIP_TRUST_PROXY").map(|v| v == "1" || v == "true").unwrap_or(false);
     let state = tip_core::AppState::new(db, service_token).with_admin_email(admin_email).with_trusted_proxy(trust_proxy);
     tokio::spawn(tip_core::health_loop(state.clone()));
+    tokio::spawn(tip_core::osint_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");
     println!("tip-core запущен: http://{addr}  (база: {}, веб: {web_dir})", safe_url(&url));

@@ -86,5 +86,20 @@ services:
       TIP_CORE_URL: http://core:8080
       TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
 
+  osint:
+    profiles: ["app"]
+    build: services/osint
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8105
+      SERVICE_URL: http://osint:8105
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+      # Поисковик для поиска упоминаний. Пусто — работает только офлайн-разбор номеров.
+      OSINT_SEARXNG_URL: ${OSINT_SEARXNG_URL:-}
+      OSINT_BRAVE_API_KEY: ${OSINT_BRAVE_API_KEY:-}
+      OSINT_DEFAULT_REGION: ${OSINT_DEFAULT_REGION:-KZ}
+
 volumes:
   pgdata:

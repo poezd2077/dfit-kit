@@ -6,3 +6,4 @@ config.env
 __pycache__/
 .env
 backups/
+.venv/
