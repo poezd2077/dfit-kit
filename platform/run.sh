@@ -30,7 +30,7 @@ py_env() {
   if [ -x "$py" ] && cmp -s "$dir/requirements.txt" "$stamp"; then return 0; fi
   echo "Готовлю окружение services/$1…"
   if command -v uv >/dev/null; then
-    uv venv -q "$dir/.venv" && uv pip install -q --python "$py" -r "$dir/requirements.txt"
+    uv venv -q --allow-existing "$dir/.venv" && uv pip install -q --python "$py" -r "$dir/requirements.txt"
   else
     python3 -m venv "$dir/.venv" && "$py" -m pip install -q -r "$dir/requirements.txt"
   fi && cp "$dir/requirements.txt" "$stamp"
@@ -42,7 +42,7 @@ maigret_env() {
   if [ -x "$py" ] && cmp -s "$dir/requirements-maigret.txt" "$stamp"; then return 0; fi
   echo "Ставлю Maigret для проверки ников (один раз, ~190 МБ)…"
   if command -v uv >/dev/null; then
-    uv venv -q "$dir/.venv-maigret" && uv pip install -q --python "$py" -r "$dir/requirements-maigret.txt"
+    uv venv -q --allow-existing "$dir/.venv-maigret" && uv pip install -q --python "$py" -r "$dir/requirements-maigret.txt"
   else
     python3 -m venv "$dir/.venv-maigret" && "$py" -m pip install -q -r "$dir/requirements-maigret.txt"
   fi && cp "$dir/requirements-maigret.txt" "$stamp"
