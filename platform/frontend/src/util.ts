@@ -35,3 +35,9 @@ export function around(data: GraphData, startId: string, depth: number): GraphDa
 }
 
 export const percent = (confidence: number) => Math.round(confidence * 100);
+
+export const networkPath = (id: number) => `/networks/${id}`;
+
+/** Цвет сети: один и тот же номер всегда даёт один и тот же цвет. */
+const NETWORK_PALETTE = ['#8fb4ff', '#3fd69b', '#f0b24a', '#c69bff', '#ff8a80', '#5fd4e0', '#e6d86a', '#f29bd0', '#9ad36a', '#ffa860', '#7fa0ff', '#d0a070'];
+export const networkColor = (id: number) => NETWORK_PALETTE[Math.abs(id * 7 + (id >> 3)) % NETWORK_PALETTE.length];

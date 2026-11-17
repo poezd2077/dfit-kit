@@ -5,7 +5,11 @@ import { TYPE_COLORS } from './util';
 
 interface SimNode extends GraphNode { x: number; y: number; vx: number; vy: number }
 interface SimEdge { s: SimNode; t: SimNode }
-export interface CanvasGraphOptions { onOpen?: (node: GraphNode) => void; focus?: string; label?: string }
+export interface CanvasGraphOptions {
+  onOpen?: (node: GraphNode) => void; focus?: string; label?: string;
+  /** Цвет рамки инцидента (например, по номеру сети). */
+  incidentColor?: (node: GraphNode) => string | undefined;
+}
 export interface CanvasGraphHandle { fit: () => void; destroy: () => void }
 
 const COLORS: Record<string, string> = TYPE_COLORS;
@@ -148,7 +152,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
         ctx.globalAlpha = faded ? 0.22 : 1;
         if (n.kind === 'incident') {
           ctx.fillStyle = n.id === opts.focus ? '#ececec' : '#000';
-          ctx.strokeStyle = n.status === 'closed' ? '#6a6a72' : '#ececec';
+          ctx.strokeStyle = opts.incidentColor?.(n) ?? (n.status === 'closed' ? '#6a6a72' : '#ececec');
           ctx.lineWidth = 1.5 / view.k;
           ctx.fillRect(n.x - r, n.y - r, r * 2, r * 2);
           ctx.strokeRect(n.x - r, n.y - r, r * 2, r * 2);

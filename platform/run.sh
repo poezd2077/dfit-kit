@@ -102,6 +102,7 @@ trap 'kill "${pids[@]}" 2>/dev/null' EXIT
 if [ "$mode" != "core" ]; then
   "$BIN/tip-hash-service" & pids+=($!)
   "$BIN/tip-search-service" & pids+=($!)
+  "$BIN/tip-graph-service" & pids+=($!)
 fi
 
 if [ "$mode" = "demo" ]; then

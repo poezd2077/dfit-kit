@@ -12,7 +12,7 @@ import FA2Layout from 'graphology-layout-forceatlas2/worker';
 import { createNodeBorderProgram } from '@sigma/node-border';
 import { mountCanvasGraph } from './CanvasGraph';
 import type { GraphData, GraphNode, IndicatorType } from './types';
-import { incidentPath, INDICATOR_TYPES, indicatorPath, TYPE_COLORS } from './util';
+import { incidentPath, INDICATOR_TYPES, indicatorPath, networkColor, TYPE_COLORS } from './util';
 
 const MONO = '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
 const FADED = '#1a1a1e';
@@ -20,6 +20,8 @@ const SHARED_RING = '#ff5f57';
 
 interface Props {
   data: GraphData; size: 'full' | 'mid' | 'small'; focus?: string; tools?: boolean;
+  /** Чем красить рамку инцидента: статусом (по умолчанию) или номером сети. */
+  colorBy?: 'status' | 'network';
   /** Для проверочной страницы: отдаёт созданный экземпляр Sigma. */
   onReady?: (renderer: Sigma) => void;
 }
@@ -58,7 +60,9 @@ export function hasWebGL(): boolean {
 
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
-function build(data: GraphData, focus?: string): Graph {
+const byNetwork = (n: GraphNode) => (n.network != null ? networkColor(n.network) : '#55555c');
+
+function build(data: GraphData, focus: string | undefined, colorBy: 'status' | 'network'): Graph {
   const g = new Graph({ type: 'undirected', multi: false });
   const total = data.nodes.length;
   data.nodes.forEach((n, i) => {
@@ -69,7 +73,8 @@ function build(data: GraphData, focus?: string): Graph {
       const closed = n.status === 'closed';
       g.addNode(n.id, {
         ...base, size: total > 600 ? 3 : 5, label: '#' + n.ref, fullLabel: `#${n.ref} · ${short(n.label, 60)}`,
-        color: n.id === focus ? '#ececec' : '#000000', borderColor: closed ? '#6a6a72' : '#ececec', to: incidentPath(n.ref ?? 0),
+        color: n.id === focus ? '#ececec' : '#000000',
+        borderColor: colorBy === 'network' ? byNetwork(n) : closed ? '#6a6a72' : '#ececec', to: incidentPath(n.ref ?? 0),
       });
     } else {
       const type = (n.type ?? 'other') as IndicatorType;
@@ -89,7 +94,7 @@ function build(data: GraphData, focus?: string): Graph {
   return g;
 }
 
-export default function GraphView({ data, size, focus, tools, onReady }: Props) {
+export default function GraphView({ data, size, focus, tools, onReady, colorBy = 'status' }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const box = useRef<HTMLDivElement>(null);
@@ -111,7 +116,10 @@ export default function GraphView({ data, size, focus, tools, onReady }: Props) 
     const open = (n: GraphNode) =>
       go.current(n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label));
     const useCanvas = () => {
-      const h = mountCanvasGraph(el, data, { onOpen: open, focus, label });
+      const h = mountCanvasGraph(el, data, {
+        onOpen: open, focus, label,
+        incidentColor: colorBy === 'network' ? byNetwork : undefined,
+      });
       fit.current = h.fit;
       setEngine('canvas');
       setArranging(false);
@@ -133,7 +141,7 @@ export default function GraphView({ data, size, focus, tools, onReady }: Props) 
 
     function startSigma(): () => void {
       const el2 = el as HTMLDivElement;
-      const graph = build(data, focus);
+      const graph = build(data, focus, colorBy);
       const n = graph.order;
       const settings = {
         ...forceAtlas2.inferSettings(graph),
@@ -212,7 +220,7 @@ export default function GraphView({ data, size, focus, tools, onReady }: Props) 
       };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, focus]);
+  }, [data, focus, colorBy]);
 
   if (data.nodes.length === 0) {
     return <div className={'viz ' + size}><div className="blank">{t('graph.empty')}</div></div>;

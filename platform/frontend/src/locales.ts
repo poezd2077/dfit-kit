@@ -1,7 +1,7 @@
 // Тексты интерфейса на трёх языках. Ключи во всех языках одинаковые — это проверяет тест.
 export const ru = {
   brand: { sub: 'Threat Intelligence Platform' },
-  nav: { dashboard: 'Панель', incidents: 'Инциденты', requests: 'Заявки', graph: 'Граф', services: 'Сервисы', users: 'Пользователи', audit: 'Журнал' },
+  nav: { dashboard: 'Панель', incidents: 'Инциденты', requests: 'Заявки', graph: 'Граф', networks: 'Сети', services: 'Сервисы', users: 'Пользователи', audit: 'Журнал' },
   role: { admin: 'администратор', investigator: 'следователь', user: 'пользователь' },
   type: { phone: 'Телефон', domain: 'Домен', url: 'Ссылка', email: 'Почта', other: 'Другое' },
   status: { open: 'открыт', closed: 'закрыт' },
@@ -60,6 +60,17 @@ export const ru = {
   graph: { hint: 'колесо — масштаб · перетаскивание — сдвиг · клик — открыть', incident: 'инцидент', sharedNode: 'общий для нескольких', empty: 'Пока нечего показывать: нет инцидентов с индикаторами.', fit: 'По размеру', truncated: 'показаны только последние связи', layout: 'раскладка…', nodes: 'узлов: {{n}} · связей: {{e}}', aria: 'Граф связей: инцидентов {{i}}, индикаторов {{x}}' },
   svcs: { title: 'Реестр сервисов', list: 'Микросервисы', service: 'Сервис', address: 'Адрес', registered: 'Зарегистрирован (UTC)', empty: 'Микросервисы ещё не подключены.', note: 'Сервисы регистрируются сами при запуске. Ядро проверяет их каждые 10 секунд; если сервис не отвечает, ядро работает без него.', manual: 'Добавить вручную', name: 'Имя' },
   users: { title: 'Пользователи', accounts: 'Учётные записи', roleCol: 'Роль', you: '(вы)', roleFor: 'Роль пользователя {{name}}', note: 'Администратор управляет всем, включая сервисы и роли. Следователь ведёт инциденты и рассматривает заявки. Пользователь смотрит инциденты и подаёт заявки. Свою роль изменить нельзя.' },
+  net: {
+    title: 'Сети', found: 'Найдено сетей', singles: 'одиночных случаев: {{n}}', network: 'Сеть', incidents: 'Инцидентов', open: 'Открыто',
+    indicators: 'Индикаторов', key: 'Ключевой индикатор', bridges: 'Мосты', empty: 'Связанных инцидентов пока нет: сети появятся, когда у инцидентов найдутся общие индикаторы.',
+    byEngine: 'Сети нашёл Graph Engine: он делит граф на сообщества и оценивает, какие индикаторы связывают сеть.',
+    byCore: 'Graph Engine недоступен: сетью считается всё, что связано общими индикаторами. Результат грубее, оценки узлов нет.',
+    bridgesTitle: 'Мосты между сетями', bridgesHint: 'Индикаторы, которые встречаются в инцидентах из разных сетей. Возможно, за этими сетями стоят одни и те же люди.',
+    noBridges: 'Мостов между сетями нет.', connects: 'связывает сети', pathTitle: 'Связь между двумя инцидентами', from: 'Инцидент №', to: 'и инцидент №',
+    find: 'Найти связь', noPath: 'Эти инциденты не связаны ни напрямую, ни через другие.', pathFound: 'Цепочка из {{n}} шагов:', pathNote: 'Цепочка показывает общие признаки, а не доказывает связь людей.',
+    crumb: 'СЕТИ', members: 'Инциденты сети', weight: 'Вес в сети', weightHint: 'Доля кратчайших цепочек, которые проходят через индикатор: чем выше, тем сильнее он связывает сеть.',
+    isBridge: 'мост', graph: 'Граф сети', inNetwork: 'сеть #{{id}} · инцидентов: {{n}}', colorBy: 'Цвет инцидентов', byStatus: 'по статусу', byNetwork: 'по сетям',
+  },
   audit: { title: 'Журнал действий', last: 'последние 100', events: 'События', time: 'Время (UTC)', user: 'Пользователь', action: 'Действие', details: 'Детали' },
 };
 
@@ -67,7 +78,7 @@ export type Dict = typeof ru;
 
 export const en: Dict = {
   brand: { sub: 'Threat Intelligence Platform' },
-  nav: { dashboard: 'Dashboard', incidents: 'Incidents', requests: 'Requests', graph: 'Graph', services: 'Services', users: 'Users', audit: 'Audit log' },
+  nav: { dashboard: 'Dashboard', incidents: 'Incidents', requests: 'Requests', graph: 'Graph', networks: 'Networks', services: 'Services', users: 'Users', audit: 'Audit log' },
   role: { admin: 'administrator', investigator: 'investigator', user: 'user' },
   type: { phone: 'Phone', domain: 'Domain', url: 'Link', email: 'Email', other: 'Other' },
   status: { open: 'open', closed: 'closed' },
@@ -126,12 +137,23 @@ export const en: Dict = {
   graph: { hint: 'wheel — zoom · drag — pan · click — open', incident: 'incident', sharedNode: 'shared by several', empty: 'Nothing to show yet: no incidents with indicators.', fit: 'Fit', truncated: 'only the latest links are shown', layout: 'layout…', nodes: 'nodes: {{n}} · links: {{e}}', aria: 'Link graph: {{i}} incidents, {{x}} indicators' },
   svcs: { title: 'Service registry', list: 'Microservices', service: 'Service', address: 'Address', registered: 'Registered (UTC)', empty: 'No microservices connected yet.', note: 'Services register themselves on start. The core checks them every 10 seconds; if a service does not respond, the core works without it.', manual: 'Add manually', name: 'Name' },
   users: { title: 'Users', accounts: 'Accounts', roleCol: 'Role', you: '(you)', roleFor: 'Role of user {{name}}', note: 'The administrator manages everything, including services and roles. An investigator runs incidents and reviews requests. A user views incidents and submits requests. You cannot change your own role.' },
+  net: {
+    title: 'Networks', found: 'Networks found', singles: 'single cases: {{n}}', network: 'Network', incidents: 'Incidents', open: 'Open',
+    indicators: 'Indicators', key: 'Key indicator', bridges: 'Bridges', empty: 'No linked incidents yet: networks appear once incidents share indicators.',
+    byEngine: 'Networks were found by Graph Engine: it splits the graph into communities and scores which indicators hold a network together.',
+    byCore: 'Graph Engine is unavailable: a network is everything linked by shared indicators. The result is coarser and nodes are not scored.',
+    bridgesTitle: 'Bridges between networks', bridgesHint: 'Indicators that appear in incidents from different networks. The same people may be behind those networks.',
+    noBridges: 'No bridges between networks.', connects: 'links networks', pathTitle: 'Link between two incidents', from: 'Incident #', to: 'and incident #',
+    find: 'Find link', noPath: 'These incidents are not linked, neither directly nor through others.', pathFound: 'A chain of {{n}} steps:', pathNote: 'The chain shows shared attributes; it does not prove that people are connected.',
+    crumb: 'NETWORKS', members: 'Incidents in the network', weight: 'Weight in network', weightHint: 'Share of shortest chains that pass through the indicator: the higher, the more it holds the network together.',
+    isBridge: 'bridge', graph: 'Network graph', inNetwork: 'network #{{id}} · incidents: {{n}}', colorBy: 'Incident colour', byStatus: 'by status', byNetwork: 'by network',
+  },
   audit: { title: 'Audit log', last: 'last 100', events: 'Events', time: 'Time (UTC)', user: 'User', action: 'Action', details: 'Details' },
 };
 
 export const kk: Dict = {
   brand: { sub: 'Threat Intelligence Platform' },
-  nav: { dashboard: 'Панель', incidents: 'Оқиғалар', requests: 'Өтінімдер', graph: 'Граф', services: 'Сервистер', users: 'Пайдаланушылар', audit: 'Журнал' },
+  nav: { dashboard: 'Панель', incidents: 'Оқиғалар', requests: 'Өтінімдер', graph: 'Граф', networks: 'Желілер', services: 'Сервистер', users: 'Пайдаланушылар', audit: 'Журнал' },
   role: { admin: 'әкімші', investigator: 'тергеуші', user: 'пайдаланушы' },
   type: { phone: 'Телефон', domain: 'Домен', url: 'Сілтеме', email: 'Пошта', other: 'Басқа' },
   status: { open: 'ашық', closed: 'жабық' },
@@ -190,5 +212,16 @@ export const kk: Dict = {
   graph: { hint: 'дөңгелек — масштаб · сүйреу — жылжыту · шерту — ашу', incident: 'оқиға', sharedNode: 'бірнешеуіне ортақ', empty: 'Әзірге көрсететін ештеңе жоқ: индикаторы бар оқиғалар жоқ.', fit: 'Өлшемге сай', truncated: 'тек соңғы байланыстар көрсетілген', layout: 'орналастыру…', nodes: 'түйіндер: {{n}} · байланыстар: {{e}}', aria: 'Байланыстар графы: {{i}} оқиға, {{x}} индикатор' },
   svcs: { title: 'Сервистер тізілімі', list: 'Микросервистер', service: 'Сервис', address: 'Мекенжай', registered: 'Тіркелген (UTC)', empty: 'Микросервистер әлі қосылмаған.', note: 'Сервистер іске қосылғанда өздері тіркеледі. Ядро оларды 10 секунд сайын тексереді; сервис жауап бермесе, ядро онсыз жұмыс істейді.', manual: 'Қолмен қосу', name: 'Атауы' },
   users: { title: 'Пайдаланушылар', accounts: 'Тіркелгілер', roleCol: 'Рөл', you: '(сіз)', roleFor: '{{name}} пайдаланушысының рөлі', note: 'Әкімші бәрін басқарады, соның ішінде сервистер мен рөлдерді. Тергеуші оқиғаларды жүргізеді және өтінімдерді қарайды. Пайдаланушы оқиғаларды көреді және өтінім береді. Өз рөліңізді өзгерте алмайсыз.' },
+  net: {
+    title: 'Желілер', found: 'Табылған желілер', singles: 'жеке жағдайлар: {{n}}', network: 'Желі', incidents: 'Оқиғалар', open: 'Ашық',
+    indicators: 'Индикаторлар', key: 'Негізгі индикатор', bridges: 'Көпірлер', empty: 'Байланысқан оқиғалар әзірге жоқ: оқиғаларда ортақ индикаторлар табылғанда желілер пайда болады.',
+    byEngine: 'Желілерді Graph Engine тапты: ол графты қауымдастықтарға бөліп, қай индикаторлар желіні байланыстыратынын бағалайды.',
+    byCore: 'Graph Engine қолжетімсіз: ортақ индикаторлармен байланысқанның бәрі желі болып саналады. Нәтиже дөрекілеу, түйіндер бағаланбайды.',
+    bridgesTitle: 'Желілер арасындағы көпірлер', bridgesHint: 'Әртүрлі желілердегі оқиғаларда кездесетін индикаторлар. Бұл желілердің артында бір адамдар тұруы мүмкін.',
+    noBridges: 'Желілер арасында көпір жоқ.', connects: 'желілерді байланыстырады', pathTitle: 'Екі оқиға арасындағы байланыс', from: 'Оқиға №', to: 'және оқиға №',
+    find: 'Байланысты табу', noPath: 'Бұл оқиғалар тікелей де, басқалары арқылы да байланыспаған.', pathFound: '{{n}} қадамнан тұратын тізбек:', pathNote: 'Тізбек ортақ белгілерді көрсетеді, адамдардың байланысын дәлелдемейді.',
+    crumb: 'ЖЕЛІЛЕР', members: 'Желі оқиғалары', weight: 'Желідегі салмағы', weightHint: 'Индикатор арқылы өтетін ең қысқа тізбектердің үлесі: неғұрлым жоғары болса, желіні соғұрлым күшті байланыстырады.',
+    isBridge: 'көпір', graph: 'Желі графы', inNetwork: '#{{id}} желісі · оқиғалар: {{n}}', colorBy: 'Оқиғалар түсі', byStatus: 'мәртебе бойынша', byNetwork: 'желілер бойынша',
+  },
   audit: { title: 'Әрекеттер журналы', last: 'соңғы 100', events: 'Оқиғалар', time: 'Уақыт (UTC)', user: 'Пайдаланушы', action: 'Әрекет', details: 'Мәліметтер' },
 };

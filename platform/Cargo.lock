@@ -1586,6 +1586,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tip-graph-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "tip-service-kit",
+ "tokio",
+]
+
+[[package]]
 name = "tip-hash-service"
 version = "0.1.0"
 dependencies = [

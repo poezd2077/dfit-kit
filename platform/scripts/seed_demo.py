@@ -335,7 +335,11 @@ def main():
         if rnd.random() < 0.75:
             ring = rnd.choice(rings)
             body = case_from_ring(ring, rings)
-            body["title"] = "Заявка: " + body["title"].lower()[:1] + body["title"][1:]
+            title = body["title"]
+            # «Звонок…» → «Заявка: звонок…», но «СМС…» и «Мама…» в кавычках не трогаем.
+            if len(title) > 1 and title[0].isalpha() and title[1].islower():
+                title = title[0].lower() + title[1:]
+            body["title"] = "Заявка: " + title
         else:
             body = single_case()
         x = rnd.random()

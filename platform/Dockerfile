@@ -16,7 +16,7 @@ RUN cargo build --release --workspace
 FROM debian:bookworm-slim
 RUN useradd --system --uid 10001 tip
 WORKDIR /app
-COPY --from=build /src/target/release/tip-core /src/target/release/tip-hash-service /src/target/release/tip-search-service /usr/local/bin/
+COPY --from=build /src/target/release/tip-core /src/target/release/tip-hash-service /src/target/release/tip-search-service /src/target/release/tip-graph-service /usr/local/bin/
 COPY --from=web /web/dist web
 USER tip
 CMD ["tip-core"]

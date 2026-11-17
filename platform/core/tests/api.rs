@@ -442,3 +442,114 @@ async fn admin_email_is_claimed_by_the_only_admin_without_email() {
     assert_eq!(email, "boss@tip.test");
     assert!(!tip_core::claim_admin_email(&db, "boss@tip.test").await.unwrap());
 }
+
+/// Заглушка Graph Engine: делит четыре инцидента на две сети и отдаёт готовый путь.
+async fn fake_graph_service() -> String {
+    let analyze = json!({ "success": true, "clusters": [
+        { "id": 1, "incidents": [1, 2], "indicators": [
+            { "type": "phone", "value": "+77001110001", "degree": 2, "betweenness": 0.4, "bridge": false } ] },
+        { "id": 3, "incidents": [3, 4], "indicators": [
+            { "type": "email", "value": "bridge@ring.test", "degree": 2, "betweenness": 1.0, "bridge": true },
+            { "type": "domain", "value": "ring-b.test", "degree": 2, "betweenness": 0.4, "bridge": false } ] },
+        { "id": 5, "incidents": [5], "indicators": [] } ],
+        "bridges": [{ "type": "email", "value": "bridge@ring.test", "networks": [1, 3], "degree": 2 }] });
+    let path = json!({ "success": true, "path": ["i:1", "x:phone:+77001110001", "i:2"] });
+    let stub = Router::new()
+        .route("/api/v1/graph/analyze", axum::routing::post(move || async move { axum::Json(analyze) }))
+        .route("/api/v1/graph/path", axum::routing::post(move || async move { axum::Json(path) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    url
+}
+
+async fn register_named(app: &Router, name: &str, url: &str) -> StatusCode {
+    let body = json!({ "name": name, "url": url, "api_version": "v1" });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/internal/services/register")
+        .header("content-type", "application/json")
+        .header("x-service-token", "test-token")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn networks_and_paths_with_and_without_graph_engine() {
+    let app = app().await;
+    let t = signup(&app, "admin").await;
+    // Две пары инцидентов, между парами общий адрес почты; пятый инцидент ни с чем не связан.
+    for (title, inds) in [
+        ("Звонок из банка", json!([{ "type": "phone", "value": "+77001110001" }])),
+        ("Звонок из банка", json!([{ "type": "phone", "value": "+77001110001" }, { "type": "email", "value": "bridge@ring.test" }])),
+        ("Ссылка на оплату", json!([{ "type": "domain", "value": "ring-b.test" }, { "type": "email", "value": "bridge@ring.test" }])),
+        ("Заявка: ссылка на оплату", json!([{ "type": "domain", "value": "ring-b.test" }])),
+        ("Одиночный случай", json!([{ "type": "phone", "value": "+77009990000" }])),
+    ] {
+        let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&t), Some(json!({ "title": title, "indicators": inds }))).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+
+    // Без Graph Engine ядро считает сетью всё, что связано: четыре инцидента в одной сети.
+    let (s, v) = call(&app, "GET", "/api/v1/networks", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["source"], "core");
+    assert_eq!(v["networks"].as_array().unwrap().len(), 1);
+    assert_eq!((v["networks"][0]["id"].clone(), v["networks"][0]["incidents"].clone()), (json!(1), json!(4)));
+    assert_eq!(v["singles"], 1);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&t), None).await;
+    assert_eq!(v["network"], json!({ "id": 1, "incidents": 4 }));
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/5", Some(&t), None).await;
+    assert_eq!(v["network"], Value::Null);
+
+    // Путь ядро тоже находит само: 1 → телефон → 2 → почта → 3 → домен → 4.
+    let (s, v) = call(&app, "GET", "/api/v1/path?from=i:1&to=i:4", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["source"], "core");
+    let ids: Vec<&str> = v["path"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["i:1", "x:phone:+77001110001", "i:2", "x:email:bridge@ring.test", "i:3", "x:domain:ring-b.test", "i:4"]);
+    assert_eq!(v["path"][2]["label"], "Звонок из банка");
+    let (_, v) = call(&app, "GET", "/api/v1/path?from=i:1&to=i:5", Some(&t), None).await;
+    assert_eq!(v["path"], Value::Null);
+    let (s, _) = call(&app, "GET", "/api/v1/path?from=i:1&to=i:777", Some(&t), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // С Graph Engine: сети берутся из его ответа, названия и статусы добавляет ядро.
+    let url = fake_graph_service().await;
+    assert_eq!(register_named(&app, "graph-service", &url).await, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/networks", Some(&t), None).await;
+    assert_eq!(v["source"], "graph-service");
+    let nets = v["networks"].as_array().unwrap();
+    assert_eq!(nets.len(), 2, "сеть из одного инцидента в список не попадает");
+    assert_eq!(nets[0]["title"], "Звонок из банка");
+    assert_eq!(nets[1]["title"], "Ссылка на оплату", "приставка «Заявка:» в названии сети не учитывается");
+    assert_eq!(nets[1]["key"]["value"], "bridge@ring.test");
+    assert_eq!(nets[1]["bridges"], 1);
+    assert_eq!(v["bridges"][0]["networks"], json!([1, 3]));
+
+    let (s, v) = call(&app, "GET", "/api/v1/networks/3", Some(&t), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["network"]["incidents"], 2);
+    assert_eq!(v["incidents"].as_array().unwrap().len(), 2);
+    assert_eq!(v["graph"]["nodes"].as_array().unwrap().len(), 4);
+    assert_eq!(v["graph"]["edges"].as_array().unwrap().len(), 3);
+    let (s, _) = call(&app, "GET", "/api/v1/networks/5", Some(&t), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (_, v) = call(&app, "GET", "/api/v1/graph", Some(&t), None).await;
+    assert_eq!(v["networks_source"], "graph-service");
+    let node = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "i:4").unwrap();
+    assert_eq!(node["network"], 3);
+    let (_, v) = call(&app, "GET", "/api/v1/path?from=i:1&to=i:2", Some(&t), None).await;
+    assert_eq!(v["source"], "graph-service");
+    assert_eq!(v["path"].as_array().unwrap().len(), 3);
+
+    // Новый индикатор сбрасывает сохранённый разбор; сервис пропал — ядро снова считает само.
+    assert_eq!(register_named(&app, "graph-service", "http://127.0.0.1:9").await, StatusCode::OK);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/5/indicators", Some(&t), Some(json!({ "type": "domain", "value": "ring-b.test" }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, v) = call(&app, "GET", "/api/v1/networks", Some(&t), None).await;
+    assert_eq!(v["source"], "core");
+    assert_eq!(v["networks"][0]["incidents"], 5);
+}

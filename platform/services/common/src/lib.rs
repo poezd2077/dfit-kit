@@ -54,8 +54,9 @@ pub fn app(name: &'static str, token: String, api: Router) -> Router {
         .fallback(not_found);
     Router::new()
         .nest("/api/v1", api)
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
-        .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10)))
+        // Ядро присылает сервисам данные целиком (у них нет своей базы), поэтому лимит большой.
+        .layer(RequestBodyLimitLayer::new(32 * 1024 * 1024))
+        .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30)))
 }
 
 async fn register_loop(name: &'static str, own_url: String, core_url: String, token: String) {

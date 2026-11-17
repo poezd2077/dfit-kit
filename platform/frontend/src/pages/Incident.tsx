@@ -7,7 +7,7 @@ import { useAuth } from '../auth';
 import { useToast } from '../toast';
 import type { GraphData, IncidentDetail, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
-import { around, incidentNodeId, incidentPath, INDICATOR_TYPES, isAdmin, isStaff, percent } from '../util';
+import { around, incidentNodeId, incidentPath, INDICATOR_TYPES, isAdmin, isStaff, networkPath, percent } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
 
@@ -29,7 +29,7 @@ export function IncidentPage() {
 
   if (detail.error) return <ErrorPanel error={detail.error} />;
   if (!detail.data) return <Loading />;
-  const { incident: inc, indicators, matches, matches_source: source } = detail.data;
+  const { incident: inc, indicators, matches, matches_source: source, network } = detail.data;
 
   const run = async (fn: () => Promise<unknown>) => {
     try { await fn(); await qc.invalidateQueries(); } catch (e) { toast.error(e); }
@@ -60,6 +60,7 @@ export function IncidentPage() {
         <StatusTag status={inc.status} />
         <span className="dim mono">{inc.created_at} UTC · {inc.created_by}</span>
         {inc.request_id != null && <Link className="tag" to="/requests">{t('inc.byRequest', { id: inc.request_id })}</Link>}
+        {network && <Link className="tag hit" to={networkPath(network.id)}>{t('net.inNetwork', { id: network.id, n: network.incidents })}</Link>}
         {staff && (
           <span className="head-actions">
             <button className="ghost" onClick={() => { setTitle(inc.title); setDescription(inc.description); setEditing(true); }}>{t('common.edit')}</button>

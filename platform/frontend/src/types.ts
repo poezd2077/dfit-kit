@@ -20,6 +20,7 @@ export interface Shared { type: IndicatorType; value: string; matched?: string; 
 export interface Match { incident_id: number; title: string; confidence: number; shared: Shared[] }
 export interface IncidentDetail {
   incident: Incident; indicators: Indicator[]; matches: Match[]; matches_source: 'search-service' | 'core';
+  network: { id: number; incidents: number } | null;
 }
 export interface CaseInput { title: string; description: string; indicators: IndicatorInput[] }
 export interface RequestRow {
@@ -48,6 +49,25 @@ export interface IndicatorPage {
 export interface GraphNode {
   id: string; kind: 'incident' | 'indicator'; label: string;
   ref?: number; status?: IncidentStatus; type?: IndicatorType; degree?: number;
+  /** Номер сети, в которую входит инцидент. */
+  network?: number | null;
 }
 export interface GraphEdge { source: string; target: string }
-export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; truncated?: boolean }
+export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; truncated?: boolean; networks_source?: AnalysisSource }
+
+export type AnalysisSource = 'graph-service' | 'core';
+export interface NetworkIndicator { type: IndicatorType; value: string; degree: number; betweenness: number; bridge: boolean }
+export interface NetworkRow {
+  id: number; title: string; incidents: number; open: number; indicators: number;
+  key: NetworkIndicator | null; bridges: number;
+}
+export interface Bridge { type: IndicatorType; value: string; networks: number[]; degree: number }
+export interface NetworkList { networks: NetworkRow[]; bridges: Bridge[]; source: AnalysisSource; singles: number }
+export interface NetworkDetail {
+  network: { id: number; title: string; incidents: number; open: number };
+  incidents: { id: number; title: string; status: IncidentStatus; created_at: string }[];
+  indicators: NetworkIndicator[];
+  graph: GraphData;
+  source: AnalysisSource;
+}
+export interface PathResult { path: GraphNode[] | null; source: AnalysisSource }

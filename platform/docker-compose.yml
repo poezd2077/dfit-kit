@@ -63,5 +63,17 @@ services:
       TIP_CORE_URL: http://core:8080
       TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
 
+  graph:
+    profiles: ["app"]
+    build: .
+    command: ["tip-graph-service"]
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8103
+      SERVICE_URL: http://graph:8103
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+
 volumes:
   pgdata:

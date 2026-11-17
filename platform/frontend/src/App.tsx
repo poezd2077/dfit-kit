@@ -13,9 +13,11 @@ import { IncidentPage } from './pages/Incident';
 import { IndicatorPage } from './pages/Indicator';
 import { RequestsPage } from './pages/Requests';
 import { ServicesPage, UsersPage, AuditPage } from './pages/Admin';
+import { NetworksPage } from './pages/Networks';
 
 // Граф на весь экран тянет Sigma.js — грузим его только когда он нужен.
 const GraphPage = lazy(() => import('./pages/Graph'));
+const NetworkPage = lazy(() => import('./pages/Network'));
 
 function LanguageSelect() {
   const { t, i18n } = useTranslation();
@@ -31,7 +33,7 @@ function Header() {
   const { t } = useTranslation();
   if (!user) return null;
   const links: [string, string][] = [
-    ['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')], ['/graph', t('nav.graph')],
+    ['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')], ['/networks', t('nav.networks')], ['/graph', t('nav.graph')],
   ];
   if (isAdmin(user.role)) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
   return (
@@ -83,6 +85,8 @@ export function App() {
             <Route path="/indicator/:type/*" element={<IndicatorPage />} />
             <Route path="/requests" element={<RequestsPage />} />
             <Route path="/graph" element={<GraphPage />} />
+            <Route path="/networks" element={<NetworksPage />} />
+            <Route path="/networks/:id" element={<NetworkPage />} />
             {admin && <Route path="/services" element={<ServicesPage />} />}
             {admin && <Route path="/users" element={<UsersPage />} />}
             {admin && <Route path="/audit" element={<AuditPage />} />}

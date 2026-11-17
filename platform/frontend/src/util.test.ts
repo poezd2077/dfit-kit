@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { around, indicatorPath, isAdmin, isStaff, percent } from './util';
+import { around, indicatorPath, isAdmin, isStaff, networkColor, percent } from './util';
 import type { GraphData } from './types';
 
 const graph: GraphData = {
@@ -39,5 +39,13 @@ describe('ссылки и роли', () => {
   });
   it('переводит уверенность в проценты', () => {
     expect([percent(1), percent(0.8), percent(0.666)]).toEqual([100, 80, 67]);
+  });
+});
+
+describe('цвета сетей', () => {
+  it('одна сеть — всегда один цвет, соседние номера различаются', () => {
+    expect(networkColor(17)).toBe(networkColor(17));
+    expect(networkColor(1)).not.toBe(networkColor(2));
+    for (const id of [0, 1, 5, 99, 1296]) expect(networkColor(id)).toMatch(/^#[0-9a-f]{6}$/);
   });
 });
