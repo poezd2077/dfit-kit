@@ -1,0 +1,10 @@
+# Обратный прокси с HTTPS. Сертификат для домена Caddy получает и продлевает сам;
+# для localhost выпускает собственный (браузер предупредит — это нормально для пробы).
+{$TIP_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy core:8080
+}

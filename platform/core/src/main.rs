@@ -69,12 +69,14 @@ async fn main() {
         }
         None => eprintln!("[warn] TIP_ADMIN_EMAIL не задан — администратором станет первый зарегистрированный"),
     }
-    let state = tip_core::AppState::new(db, service_token).with_admin_email(admin_email);
+    // За обратным прокси (Caddy) адрес клиента приходит в заголовке X-Forwarded-For.
+    let trust_proxy = env::var("TIP_TRUST_PROXY").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let state = tip_core::AppState::new(db, service_token).with_admin_email(admin_email).with_trusted_proxy(trust_proxy);
     tokio::spawn(tip_core::health_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");
     println!("tip-core запущен: http://{addr}  (база: {}, веб: {web_dir})", safe_url(&url));
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             println!("\nостановка");

@@ -8,7 +8,8 @@ import type { User } from './types';
 interface Auth {
   user: User | null;
   ready: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, code?: string) => Promise<void>;
+  refresh: () => Promise<void>;
   register: (username: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -46,8 +47,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setReady(true));
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const r = await post<{ token: string }>('/auth/login', { username, password });
+  const login = useCallback(async (username: string, password: string, code?: string) => {
+    const r = await post<{ token: string }>('/auth/login', { username, password, code: code ?? '' });
     setToken(r.token);
     const me = await get<{ user: User }>('/me');
     qc.clear();
@@ -64,5 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     drop();
   }, [drop]);
 
-  return <Ctx.Provider value={{ user, ready, login, register, logout }}>{children}</Ctx.Provider>;
+  const refresh = useCallback(async () => { setUser((await get<{ user: User }>('/me')).user); }, []);
+
+  return <Ctx.Provider value={{ user, ready, login, register, logout, refresh }}>{children}</Ctx.Provider>;
 }

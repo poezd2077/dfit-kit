@@ -259,7 +259,7 @@ async fn plain_user_can_only_view_and_submit_requests() {
     assert_eq!(s, StatusCode::CREATED);
 
     // Смотреть можно.
-    for path in ["/api/v1/incidents", "/api/v1/incidents/1", "/api/v1/graph", "/api/v1/stats", "/api/v1/search?q=7700"] {
+    for path in ["/api/v1/incidents", "/api/v1/incidents/1", "/api/v1/stats"] {
         let (s, _) = call(&app, "GET", path, Some(&citizen), None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
     }
@@ -271,6 +271,12 @@ async fn plain_user_can_only_view_and_submit_requests() {
         ("DELETE", "/api/v1/incidents/1/indicators/1", None),
         ("DELETE", "/api/v1/incidents/1", None),
         ("GET", "/api/v1/services", None),
+        // Граф, поиск, страницы индикаторов и сети раскрывают чужие номера и адреса.
+        ("GET", "/api/v1/graph", None),
+        ("GET", "/api/v1/search?q=7700", None),
+        ("GET", "/api/v1/indicator?type=phone&value=%2B77001112233", None),
+        ("GET", "/api/v1/networks", None),
+        ("GET", "/api/v1/path?from=i:1&to=i:1", None),
         ("GET", "/api/v1/users", None),
         ("GET", "/api/v1/audit", None),
         ("PATCH", "/api/v1/users/3", Some(json!({ "role": "admin" }))),
@@ -319,7 +325,7 @@ async fn investigator_runs_incidents_and_reviews_requests() {
     let (s, v) = call(&app, "POST", "/api/v1/requests/1/accept", Some(&inv), None).await;
     assert_eq!(s, StatusCode::OK);
     let incident = v["incident_id"].as_i64().unwrap();
-    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&citizen), None).await;
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{incident}"), Some(&inv), None).await;
     assert_eq!(v["incident"]["title"], "Первая заявка");
     assert_eq!(v["incident"]["request_id"], 1);
     assert_eq!(v["indicators"][0]["value"], "fraud-site.test");
@@ -581,7 +587,7 @@ async fn case_fields_timeline_comments_and_notifications() {
     let patch = json!({ "priority": "high", "tags": [" Банк ", "#звонок", "банк"], "due_date": "2026-12-31", "assignee_id": 2 });
     let (s, _) = call(&app, "PATCH", "/api/v1/incidents/1", Some(&admin), Some(patch)).await;
     assert_eq!(s, StatusCode::OK);
-    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
     assert_eq!(v["incident"]["priority"], "high");
     assert_eq!(v["incident"]["tags"], json!(["банк", "звонок"]), "теги чистятся и не повторяются");
     assert_eq!(v["incident"]["due_date"], "2026-12-31");
@@ -802,7 +808,7 @@ async fn text_extraction_threat_score_and_domain_enrichment() {
     let (s, _) = call(&app, "POST", "/api/v1/extract", Some(&citizen), Some(json!({ "text": "я".repeat(20_001) }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
-    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
     assert_eq!((v["threat"]["score"].clone(), v["threat"]["level"].clone()), (json!(72), json!("high")));
     assert_eq!(v["threat"]["reasons"][0]["text"], "молодой домен");
 
@@ -816,14 +822,203 @@ async fn text_extraction_threat_score_and_domain_enrichment() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!((v["host"].clone(), v["enrichment"]["age_days"].clone()), (json!("secure-bank.test"), json!(6)));
 
-    // Сохранённые сведения видны на странице индикатора (и ссылки, и домена того же сайта) всем ролям.
-    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=url&value=https%3A%2F%2Fsecure-bank.test%2Flogin", Some(&citizen), None).await;
+    // Сохранённые сведения видны на странице индикатора.
+    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=url&value=https%3A%2F%2Fsecure-bank.test%2Flogin", Some(&inv), None).await;
     assert_eq!(v["indicator"]["host"], "secure-bank.test");
     assert_eq!(v["enrichment"]["registrar"], "Example Registrar");
     assert_eq!(v["enrichment"]["fetched_by"], "sledovatel");
     assert!(v["enrichment"]["fetched_at"].as_str().unwrap().len() == 19);
 
     // Описание сети приходит от сервиса.
-    let (_, v) = call(&app, "GET", "/api/v1/networks/1", Some(&citizen), None).await;
+    let (_, v) = call(&app, "GET", "/api/v1/networks/1", Some(&inv), None).await;
     assert_eq!(v["summary"], "Сеть из 2 инцидентов.");
+
+    // Обычному пользователю оценка видна без причин: в них бывают чужие адреса.
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    assert_eq!((v["threat"]["score"].clone(), v["threat"]["reasons"].clone()), (json!(72), json!([])));
+}
+
+async fn login_as(app: &Router, name: &str, password: &str, code: Option<&str>) -> (StatusCode, Value) {
+    let mut body = json!({ "username": name, "password": password });
+    if let Some(c) = code {
+        body["code"] = json!(c);
+    }
+    call(app, "POST", "/api/v1/auth/login", None, Some(body)).await
+}
+
+#[tokio::test]
+async fn failed_logins_lock_the_account_and_admin_can_unlock() {
+    let app = app().await;
+    let (admin, _inv, _citizen) = three_roles(&app).await;
+    for _ in 0..5 {
+        let (s, _) = login_as(&app, "citizen", "wrong-password", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    // После пяти ошибок не пускает даже верный пароль, и по почте тоже считает.
+    let (s, v) = login_as(&app, "citizen", "test-password-1", None).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(v["error"]["code"], "too_many_attempts");
+    let (s, _) = login_as(&app, "CITIZEN", "test-password-1", None).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "регистр логина не обходит блокировку");
+    // Другие учётные записи не задеты.
+    let (s, _) = login_as(&app, "sledovatel", "test-password-1", None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Админ задаёт новый пароль — блокировка снимается, старый пароль не подходит.
+    let (s, _) = call(&app, "POST", "/api/v1/users/3/password", Some(&admin), Some(json!({ "password": "short" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, "POST", "/api/v1/users/3/password", Some(&admin), Some(json!({ "password": "new-password-2" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = login_as(&app, "citizen", "new-password-2", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = login_as(&app, "citizen", "test-password-1", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn password_change_and_two_factor_login() {
+    let app = app().await;
+    let (_admin, inv, citizen) = three_roles(&app).await;
+
+    // Смена пароля: нужен текущий; вторая сессия закрывается, эта остаётся.
+    let (_, second) = login_as(&app, "sledovatel", "test-password-1", None).await;
+    let second = second["token"].as_str().unwrap().to_string();
+    let (s, _) = call(&app, "POST", "/api/v1/me/password", Some(&inv), Some(json!({ "current": "nope", "new": "brand-new-pass" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/me/password", Some(&inv), Some(json!({ "current": "test-password-1", "new": "brand-new-pass" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "GET", "/api/v1/me", Some(&second), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Двухфакторный вход: секрет, подтверждение кодом, затем вход только с кодом.
+    let (s, v) = call(&app, "POST", "/api/v1/me/totp/setup", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let secret = v["secret"].as_str().unwrap().to_string();
+    assert_eq!(secret.len(), 32);
+    assert!(v["uri"].as_str().unwrap().starts_with("otpauth://totp/TIP:sledovatel?secret="));
+    let (s, _) = call(&app, "POST", "/api/v1/me/totp/enable", Some(&inv), Some(json!({ "code": "000000" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let now = tip_core::totp_step_now();
+    let code = tip_core::totp_code(&secret, now).unwrap();
+    let (s, _) = call(&app, "POST", "/api/v1/me/totp/enable", Some(&inv), Some(json!({ "code": code }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&inv), None).await;
+    assert_eq!(v["user"]["totp_enabled"], true);
+
+    let (s, v) = login_as(&app, "sledovatel", "brand-new-pass", None).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::UNAUTHORIZED, json!("totp_required")));
+    let (s, v) = login_as(&app, "sledovatel", "brand-new-pass", Some("123456")).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::UNAUTHORIZED, json!("totp_invalid")));
+    // Код, которым включали защиту, второй раз не годится; следующий — годится один раз.
+    let (s, _) = login_as(&app, "sledovatel", "brand-new-pass", Some(&code)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let next = tip_core::totp_code(&secret, now + 1).unwrap();
+    let (s, _) = login_as(&app, "sledovatel", "brand-new-pass", Some(&next)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = login_as(&app, "sledovatel", "brand-new-pass", Some(&next)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "один код — один вход");
+
+    // Выключить можно только с паролем; у других пользователей ничего не меняется.
+    let (s, _) = call(&app, "POST", "/api/v1/me/totp/disable", Some(&inv), Some(json!({ "password": "nope" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/me/totp/disable", Some(&inv), Some(json!({ "password": "brand-new-pass" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = login_as(&app, "sledovatel", "brand-new-pass", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&citizen), None).await;
+    assert_eq!(v["user"]["totp_enabled"], false);
+}
+
+#[test]
+fn totp_matches_the_rfc_6238_test_vector() {
+    // RFC 6238, приложение B: секрет «12345678901234567890», время 59 с -> 94287082 (берём 6 цифр).
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    assert_eq!(tip_core::totp_code(secret, 59 / 30).unwrap(), "287082");
+    assert_eq!(tip_core::totp_code(secret, 1111111109 / 30).unwrap(), "081804");
+    assert!(tip_core::totp_code("не base32!", 1).is_none());
+}
+
+#[tokio::test]
+async fn plain_user_sees_a_masked_incident() {
+    let app = app().await;
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    let inds = json!([
+        { "type": "phone", "value": "+77001112233" }, { "type": "email", "value": "fraud@mail.test" },
+        { "type": "domain", "value": "secure-bank.test" }, { "type": "url", "value": "https://secure-bank.test/login?id=7" },
+        { "type": "other", "value": "@scam_handle" } ]);
+    for title in ["Дело", "Связанное"] {
+        let body = json!({ "title": title, "description": "Звонили жертве Иванову на +7 700 555 44 33", "indicators": inds });
+        call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    }
+    call(&app, "POST", "/api/v1/incidents/1/comments", Some(&inv), Some(json!({ "body": "служебная заметка" }))).await;
+
+    let (s, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["restricted"], true);
+    assert_eq!(v["incident"]["title"], "Дело");
+    assert_eq!(v["incident"]["description"], "", "в описании могут быть чужие данные");
+    let values: Vec<&str> = v["indicators"].as_array().unwrap().iter().map(|i| i["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["+7700•••33", "f•••@•••.test", "se•••.test", "https://•••", "@s•••"]);
+    assert!(v["indicators"].as_array().unwrap().iter().all(|i| i["sha256"] == ""), "отпечаток позволяет подобрать номер");
+    assert_eq!((v["matches"].clone(), v["match_count"].clone()), (json!([]), json!(1)));
+    assert_eq!(v["timeline"], json!([]));
+    let raw = v.to_string();
+    for secret in ["77001112233", "fraud@mail", "secure-bank", "scam_handle", "Иванов", "служебная"] {
+        assert!(!raw.contains(secret), "в ответе пользователю осталось «{secret}»");
+    }
+    // Следователь видит всё как раньше.
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    assert_eq!(v["indicators"][0]["value"], "+77001112233");
+    assert_eq!(v["restricted"], Value::Null);
+
+    assert_eq!(tip_core::mask("phone", "+77"), "•••");
+    assert_eq!(tip_core::mask("url", "http://a.test/x"), "http://•••");
+}
+
+#[tokio::test]
+async fn audit_log_is_read_only_and_tampering_is_detected() {
+    let url = std::env::var("TIP_TEST_DATABASE_URL").unwrap();
+    let schema = format!("audit{}", std::process::id());
+    let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
+    tip_core::init_db(&db).await.unwrap();
+    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "frontend/dist");
+    let admin = signup(&app, "admin").await;
+    let citizen = signup(&app, "citizen").await;
+
+    let (s, v) = call(&app, "GET", "/api/v1/audit/verify", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["intact"], true);
+    assert!(v["records"].as_i64().unwrap() >= 4);
+    let (s, _) = call(&app, "GET", "/api/v1/audit/verify", Some(&citizen), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Обычными запросами журнал не изменить и не очистить.
+    for sql in ["UPDATE audit_log SET details = 'подмена' WHERE seq = 2", "DELETE FROM audit_log WHERE seq = 2", "TRUNCATE audit_log"] {
+        let err = sqlx::query(sql).execute(&db).await.unwrap_err().to_string();
+        assert!(err.contains("журнал действий нельзя изменять"), "{sql}: {err}");
+    }
+    // Если запрет обойти (отключив триггер), проверка покажет, с какой записи цепочка не сходится.
+    sqlx::query("ALTER TABLE audit_log DISABLE TRIGGER audit_no_change").execute(&db).await.unwrap();
+    sqlx::query("UPDATE audit_log SET details = 'подмена' WHERE seq = 2").execute(&db).await.unwrap();
+    let (_, v) = call(&app, "GET", "/api/v1/audit/verify", Some(&admin), None).await;
+    assert_eq!((v["intact"].clone(), v["first_broken"].clone()), (json!(false), json!(2)));
+    sqlx::query("DELETE FROM audit_log WHERE seq = 3").execute(&db).await.unwrap();
+    let (_, v) = call(&app, "GET", "/api/v1/audit/verify", Some(&admin), None).await;
+    assert_eq!(v["first_broken"], 2);
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers() {
+    let app = app().await;
+    for path in ["/api/v1/health", "/", "/api/v1/nope"] {
+        let res = app.clone().oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+        let h = res.headers();
+        let csp = h.get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or("");
+        assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"), "{path}: {csp}");
+        assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff", "{path}");
+        assert_eq!(h.get("x-frame-options").unwrap(), "DENY", "{path}");
+        assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer", "{path}");
+    }
 }

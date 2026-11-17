@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { get, patch, post } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import type { AuditEntry, Role, Service, User } from '../types';
+import type { AuditCheck, AuditEntry, Role, Service, User } from '../types';
 import { Dash, Empty, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
 
 const ROLES: Role[] = ['admin', 'investigator', 'user'];
@@ -75,11 +75,19 @@ export function UsersPage() {
     } catch (e) { toast.error(e); }
     await qc.invalidateQueries({ queryKey: ['users'] });
   };
+  const setPassword = async (u: User) => {
+    const password = window.prompt(t('sec.newFor', { name: u.username }));
+    if (!password) return;
+    try {
+      await post(`/users/${u.id}/password`, { password });
+      toast.show(t('sec.passwordSet', { name: u.username }));
+    } catch (e) { toast.error(e); }
+  };
   return (
     <div>
       <PageHead title={t('users.title')} extra={<span className="dim mono">{data.users.length}</span>} />
       <Panel title={t('users.accounts')}>
-        <Table heads={['#', t('auth.username'), t('auth.email'), t('users.roleCol'), t('common.created')]}>
+        <Table heads={['#', t('auth.username'), t('auth.email'), t('users.roleCol'), t('common.created'), '']}>
           {data.users.map((u) => (
             <tr key={u.id}>
               <td className="mono dim">{u.id}</td>
@@ -92,6 +100,7 @@ export function UsersPage() {
                 </select>
               </td>
               <td className="mono dim">{u.created_at}</td>
+              <td className="num"><button className="ghost" onClick={() => void setPassword(u)}>{t('sec.setPassword')}</button></td>
             </tr>
           ))}
         </Table>
@@ -104,11 +113,18 @@ export function UsersPage() {
 export function AuditPage() {
   const { t } = useTranslation();
   const { data, error } = useQuery({ queryKey: ['audit'], queryFn: () => get<{ entries: AuditEntry[] }>('/audit') });
+  const check = useQuery({ queryKey: ['audit-verify'], queryFn: () => get<AuditCheck>('/audit/verify') });
   if (error) return <ErrorPanel error={error} />;
   if (!data) return <Loading />;
   return (
     <div>
-      <PageHead title={t('audit.title')} extra={<span className="dim mono">{t('audit.last')}</span>} />
+      <PageHead title={t('audit.title')} extra={<>
+        <span className="dim mono">{t('audit.last')}</span>
+        {check.data && (check.data.intact
+          ? <span className="tag up">{t('sec.auditOk', { n: check.data.records })}</span>
+          : <span className="tag down">{t('sec.auditBroken', { n: check.data.first_broken })}</span>)}
+      </>} />
+      <p className="note" style={{ margin: '0 0 12px' }}>{t('sec.auditHint')}</p>
       <Panel title={t('audit.events')}>
         <Table heads={[t('audit.time'), t('audit.user'), t('audit.action'), t('audit.details')]}>
           {data.entries.map((e) => (

@@ -5,7 +5,7 @@ export type IncidentStatus = 'open' | 'closed';
 export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';
 
-export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string }
+export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string; totp_enabled?: boolean }
 export type Priority = 'low' | 'normal' | 'high' | 'critical';
 export interface IncidentRow {
   id: number; title: string; status: IncidentStatus; created_at: string; created_by: string;
@@ -32,7 +32,11 @@ export interface IncidentDetail {
   network: { id: number; incidents: number } | null;
   timeline: TimelineEvent[];
   threat: Threat | null;
+  /** Вид для обычного пользователя: значения скрыты, подробностей связей нет. */
+  restricted?: boolean;
+  match_count?: number;
 }
+export interface AuditCheck { records: number; intact: boolean; first_broken: number | null }
 export interface Threat { score: number; level: 'low' | 'medium' | 'high'; reasons: { points: number; text: string }[] }
 export interface Extracted { available: boolean; indicators: (IndicatorInput & { what?: string })[]; markers: string[] }
 export interface Enrichment {

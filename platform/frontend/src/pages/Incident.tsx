@@ -21,7 +21,7 @@ export function IncidentPage() {
   const qc = useQueryClient();
   const staff = isStaff(user?.role);
   const detail = useQuery({ queryKey: ['incident', id], queryFn: () => get<IncidentDetail>('/incidents/' + id) });
-  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
+  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph'), enabled: staff });
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -70,7 +70,9 @@ export function IncidentPage() {
         <span className="dim mono">{inc.created_at} UTC · {inc.created_by}</span>
         {inc.request_id != null && <Link className="tag" to="/requests">{t('inc.byRequest', { id: inc.request_id })}</Link>}
         {inc.merged_into != null && <Link className="tag" to={incidentPath(inc.merged_into)}>{t('cases.mergedInto', { id: inc.merged_into })}</Link>}
-        {network && <Link className="tag hit" to={networkPath(network.id)}>{t('net.inNetwork', { id: network.id, n: network.incidents })}</Link>}
+        {network && (staff
+          ? <Link className="tag hit" to={networkPath(network.id)}>{t('net.inNetwork', { id: network.id, n: network.incidents })}</Link>
+          : <span className="tag hit">{t('net.inNetwork', { id: network.id, n: network.incidents })}</span>)}
         {staff && (
           <span className="head-actions">
             <button className="ghost" onClick={() => void download(`/incidents/${id}/report.pdf`, `incident-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>
@@ -82,9 +84,10 @@ export function IncidentPage() {
           </span>
         )}
       </div>
+      {detail.data.restricted && <p className="note restricted">{t('sec.restricted')}</p>}
       <div className="grid g2">
         <div className="grid">
-          <Panel title={t('common.description')} flush={false}>
+          {staff && <Panel title={t('common.description')} flush={false}>
             {editing ? (
               <form onSubmit={save}>
                 <label htmlFor="et">{t('common.title')}</label>
@@ -99,7 +102,7 @@ export function IncidentPage() {
             ) : (
               <div className="wrap pre">{inc.description || <span className="dim">{t('common.noDescription')}</span>}</div>
             )}
-          </Panel>
+          </Panel>}
           <CasePanel key={inc.id + inc.tags.join()} inc={inc} staff={staff} onPatch={(body) => void run(() => patch('/incidents/' + id, body))} />
           <Panel title={t('inc.indicators')} right={indicators.length}>
             {indicators.length ? (
@@ -107,8 +110,8 @@ export function IncidentPage() {
                 {indicators.map((i) => (
                   <tr key={i.id}>
                     <td><TypeTag type={i.type} /></td>
-                    <td><IndicatorLink type={i.type} value={i.value} /></td>
-                    <td className="mono dim" title={i.sha256}>{i.sha256.slice(0, 12)}…</td>
+                    <td>{staff ? <IndicatorLink type={i.type} value={i.value} /> : <span className="mono wrap">{i.value}</span>}</td>
+                    <td className="mono dim" title={i.sha256}>{i.sha256 ? i.sha256.slice(0, 12) + '…' : '—'}</td>
                     {staff && (
                       <td className="num">
                         <button className="ghost" aria-label={t('inc.removeIndicator', { value: i.value })}
@@ -141,12 +144,12 @@ export function IncidentPage() {
                 <div className="meter" role="img" aria-label={`${t('an.threat')}: ${threat.score} / 100`}><i className={'threat-' + threat.level} style={{ width: threat.score + '%' }} /></div>
                 {threat.reasons.length ? (
                   <ul>{threat.reasons.map((r, n) => <li key={n}><span className="mono dim">{r.points ? '+' + r.points : '·'}</span> {r.text}</li>)}</ul>
-                ) : <p className="dim">{t('an.noReasons')}</p>}
+                ) : staff ? <p className="dim">{t('an.noReasons')}</p> : null}
                 <p className="note">{t('an.threatNote')}</p>
               </div>
             </Panel>
           )}
-          <Panel title={t('inc.matches')} right={matches.length}>
+          <Panel title={t('inc.matches')} right={staff ? matches.length : detail.data.match_count ?? 0}>
             <div className="matches">
             {matches.length ? matches.map((m) => (
               <div className="match" key={m.incident_id}>
@@ -160,16 +163,16 @@ export function IncidentPage() {
                   </div>
                 ))}
               </div>
-            )) : <Empty>{t('inc.noMatches')}</Empty>}
+            )) : <Empty>{staff || !detail.data.match_count ? t('inc.noMatches') : t('sec.matchCount', { n: detail.data.match_count })}</Empty>}
             </div>
-            <p className="note pad">{t('inc.matchNote')} {source === 'search-service' ? t('inc.bySearch') : t('inc.byCore')}</p>
+            {staff && <p className="note pad">{t('inc.matchNote')} {source === 'search-service' ? t('inc.bySearch') : t('inc.byCore')}</p>}
           </Panel>
-          <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
+          {staff && <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
             {graph.data
               ? <Suspense fallback={<div className="viz small"><Loading /></div>}><GraphView key={id} data={around(graph.data, nodeId, 3)} size="small" focus={nodeId} /></Suspense>
               : <div className="viz small"><Loading /></div>}
-          </Panel>
-          <Timeline events={timeline} staff={staff} onComment={comment} />
+          </Panel>}
+          {staff && <Timeline events={timeline} staff={staff} onComment={comment} />}
           {staff && inc.merged_into == null && <MergeForm id={inc.id} onMerge={merge} />}
         </div>
       </div>

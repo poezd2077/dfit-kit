@@ -5,15 +5,17 @@
 pub mod report;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use std::time::Duration;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
@@ -25,6 +27,7 @@ use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Connection as _;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 const SESSION_DAYS: i64 = 7;
@@ -32,6 +35,10 @@ const SESSION_DAYS: i64 = 7;
 const MAX_BODY: usize = 1024 * 1024;
 const PRIORITIES: [&str; 4] = ["low", "normal", "high", "critical"];
 const MAX_IMPORT_ROWS: usize = 1000;
+/// Защита от подбора пароля: столько неудачных входов подряд — и вход закрыт на LOCK_MINUTES.
+const MAX_FAILED_LOGINS: u32 = 5;
+const MAX_FAILED_PER_ADDRESS: u32 = 20;
+const LOCK_MINUTES: u64 = 15;
 /// Сколько чужих индикаторов ядро отправляет в Search Service за один запрос.
 const MAX_CANDIDATES: i64 = 5000;
 /// Сколько связей «инцидент — индикатор» отдаём визуализатору.
@@ -60,6 +67,10 @@ pub struct AppState {
     admin_email: Arc<Option<String>>,
     /// Последний разбор графа на сети. Пересчитывается, когда меняются индикаторы.
     analysis: Arc<tokio::sync::Mutex<Option<(String, Arc<Analysis>)>>>,
+    /// Неудачные входы: ключ (логин или адрес) -> сколько раз и когда последний.
+    failed_logins: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+    /// Ядро стоит за обратным прокси: адрес клиента берём из X-Forwarded-For.
+    trust_proxy: bool,
 }
 
 impl AppState {
@@ -74,7 +85,35 @@ impl AppState {
             service_token: Arc::new(service_token),
             admin_email: Arc::new(None),
             analysis: Arc::new(tokio::sync::Mutex::new(None)),
+            failed_logins: Arc::new(Mutex::new(HashMap::new())),
+            trust_proxy: false,
         }
+    }
+
+    pub fn with_trusted_proxy(mut self, trust: bool) -> Self {
+        self.trust_proxy = trust;
+        self
+    }
+
+    /// Сколько минут ещё закрыт вход по этому ключу; None — вход открыт.
+    fn locked_for(&self, key: &str, limit: u32) -> Option<u64> {
+        let map = self.failed_logins.lock().unwrap();
+        let (count, last) = map.get(key)?;
+        let passed = last.elapsed().as_secs();
+        (*count >= limit && passed < LOCK_MINUTES * 60).then(|| (LOCK_MINUTES * 60 - passed).div_ceil(60))
+    }
+
+    fn note_failed_login(&self, key: &str) {
+        let mut map = self.failed_logins.lock().unwrap();
+        // Старые записи выметаем, чтобы таблица не росла без конца.
+        map.retain(|_, (_, last)| last.elapsed().as_secs() < LOCK_MINUTES * 60);
+        let entry = map.entry(key.to_string()).or_insert((0, Instant::now()));
+        entry.0 += 1;
+        entry.1 = Instant::now();
+    }
+
+    fn clear_failed_logins(&self, key: &str) {
+        self.failed_logins.lock().unwrap().remove(key);
     }
 
     pub fn with_admin_email(mut self, email: Option<String>) -> Self {
@@ -487,6 +526,7 @@ pub struct AuthUser {
     email: Option<String>,
     role: String,
     token_hash: String,
+    totp_enabled: bool,
 }
 
 impl AuthUser {
@@ -501,7 +541,10 @@ impl AuthUser {
         self.role == "admin" || self.role == "investigator"
     }
     fn json(&self) -> Value {
-        json!({ "id": self.id, "username": self.username, "email": self.email, "role": self.role })
+        json!({
+            "id": self.id, "username": self.username, "email": self.email, "role": self.role,
+            "totp_enabled": self.totp_enabled,
+        })
     }
 }
 
@@ -515,16 +558,16 @@ impl FromRequestParts<AppState> for AuthUser {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::unauthorized)?;
         let token_hash = sha256_hex(token);
-        let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(&format!(
-            "SELECT u.id, u.username, u.role, u.email FROM sessions s
+        let row: Option<(i64, String, String, Option<String>, bool)> = sqlx::query_as(&format!(
+            "SELECT u.id, u.username, u.role, u.email, u.totp_enabled FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > {NOW_EPOCH}"
         ))
         .bind(&token_hash)
         .fetch_optional(&state.db)
         .await?;
-        let (id, username, role, email) = row.ok_or_else(ApiError::unauthorized)?;
-        Ok(AuthUser { id, username, email, role, token_hash })
+        let (id, username, role, email, totp_enabled) = row.ok_or_else(ApiError::unauthorized)?;
+        Ok(AuthUser { id, username, email, role, token_hash, totp_enabled })
     }
 }
 
@@ -532,6 +575,98 @@ impl FromRequestParts<AppState> for AuthUser {
 struct Credentials {
     username: String,
     password: String,
+    /// Шестизначный код из приложения, если включён двухфакторный вход.
+    #[serde(default)]
+    code: String,
+}
+
+/// Адрес клиента: за прокси — из X-Forwarded-For, иначе адрес соединения.
+fn client_address(st: &AppState, parts: &Parts) -> Option<String> {
+    if st.trust_proxy {
+        if let Some(v) = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = v.split(',').next().map(str::trim).filter(|x| !x.is_empty()) {
+                return Some(first.to_string());
+            }
+        }
+    }
+    parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_string())
+}
+
+fn too_many(minutes: u64) -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_attempts",
+        format!("Слишком много неудачных попыток входа. Попробуйте через {minutes} мин."),
+    )
+}
+
+fn verify_password(password: &str, hash: &str) -> bool {
+    PasswordHash::new(hash)
+        .map(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+        .unwrap_or(false)
+}
+
+// ---------- двухфакторный вход (TOTP, RFC 6238) ----------
+
+const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn base32_encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for &b in bytes {
+        buffer = (buffer << 8) | b as u32;
+        bits += 8;
+        while bits >= 5 {
+            out.push(BASE32[((buffer >> (bits - 5)) & 31) as usize] as char);
+            bits -= 5;
+        }
+    }
+    if bits > 0 {
+        out.push(BASE32[((buffer << (5 - bits)) & 31) as usize] as char);
+    }
+    out
+}
+
+fn base32_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for c in text.chars().filter(|c| *c != '=' && !c.is_whitespace()) {
+        let v = BASE32.iter().position(|x| *x as char == c.to_ascii_uppercase())? as u32;
+        buffer = (buffer << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            out.push(((buffer >> (bits - 8)) & 255) as u8);
+            bits -= 8;
+        }
+    }
+    Some(out)
+}
+
+/// Код для шага времени (30 секунд на шаг).
+pub fn totp_code(secret_base32: &str, step: u64) -> Option<String> {
+    use hmac::{Hmac, Mac};
+    let key = base32_decode(secret_base32)?;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).ok()?;
+    mac.update(&step.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let offset = (digest[19] & 15) as usize;
+    let number = u32::from_be_bytes([digest[offset] & 127, digest[offset + 1], digest[offset + 2], digest[offset + 3]]);
+    Some(format!("{:06}", number % 1_000_000))
+}
+
+pub fn totp_step_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 30).unwrap_or(0)
+}
+
+/// Подходит ли код: текущий шаг и по одному соседнему (часы телефона могут отставать).
+/// Возвращает шаг, на котором код подошёл, если он новее последнего использованного.
+fn totp_matches(secret: &str, code: &str, last_step: i64) -> Option<i64> {
+    let code = code.trim().replace(' ', "");
+    let now = totp_step_now();
+    [now.saturating_sub(1), now, now + 1]
+        .into_iter()
+        .find(|step| (*step as i64) > last_step && totp_code(secret, *step).as_deref() == Some(code.as_str()))
+        .map(|s| s as i64)
 }
 
 #[derive(Deserialize)]
@@ -587,26 +722,57 @@ async fn register(State(st): State<AppState>, ApiJson(c): ApiJson<RegisterIn>) -
     created(json!({ "success": true, "user": { "id": id, "username": username, "email": email, "role": role } }))
 }
 
-async fn login(State(st): State<AppState>, ApiJson(c): ApiJson<Credentials>) -> ApiResult {
+async fn login(State(st): State<AppState>, parts: Parts, ApiJson(c): ApiJson<Credentials>) -> ApiResult {
     let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Неверный логин или пароль");
+    let login_key = format!("login:{}", c.username.trim().to_lowercase());
+    let address_key = client_address(&st, &parts).map(|a| format!("addr:{a}"));
+    if let Some(minutes) = st.locked_for(&login_key, MAX_FAILED_LOGINS) {
+        return Err(too_many(minutes));
+    }
+    if let Some(minutes) = address_key.as_deref().and_then(|k| st.locked_for(k, MAX_FAILED_PER_ADDRESS)) {
+        return Err(too_many(minutes));
+    }
+    let fail = |st: &AppState| {
+        st.note_failed_login(&login_key);
+        if let Some(k) = &address_key {
+            st.note_failed_login(k);
+        }
+    };
+
     let mut db = st.db.acquire().await?;
-    let row: Option<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT id, username, role, password_hash FROM users WHERE username = $1 OR email = lower($1)",
+    let row: Option<(i64, String, String, String, bool, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, username, role, password_hash, totp_enabled, totp_secret, totp_last_step
+         FROM users WHERE username = $1 OR email = lower($1)",
     )
     .bind(c.username.trim())
     .fetch_optional(&mut *db)
     .await?;
-    let Some((id, username, role, hash)) = row else {
+    let Some((id, username, role, hash, totp_enabled, totp_secret, last_step)) = row else {
+        fail(&st);
         audit(&mut db, None, "login.failed", c.username.trim()).await;
         return Err(wrong());
     };
-    let verified = PasswordHash::new(&hash)
-        .map(|parsed| Argon2::default().verify_password(c.password.as_bytes(), &parsed).is_ok())
-        .unwrap_or(false);
-    if !verified {
+    if !verify_password(&c.password, &hash) {
+        fail(&st);
         audit(&mut db, Some(id), "login.failed", &username).await;
         return Err(wrong());
     }
+    if totp_enabled {
+        if c.code.trim().is_empty() {
+            // Пароль верный, но нужен второй шаг: это не неудачная попытка.
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "totp_required", "Введите код из приложения"));
+        }
+        let step = totp_secret.as_deref().and_then(|secret| totp_matches(secret, &c.code, last_step));
+        let Some(step) = step else {
+            fail(&st);
+            audit(&mut db, Some(id), "login.failed", &format!("{username}: неверный код")).await;
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "totp_invalid", "Неверный код из приложения"));
+        };
+        // Один код — один вход: повторно тот же код не примем.
+        sqlx::query("UPDATE users SET totp_last_step = $1 WHERE id = $2").bind(step).bind(id).execute(&mut *db).await?;
+    }
+    st.clear_failed_logins(&login_key);
+
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -627,6 +793,112 @@ async fn login(State(st): State<AppState>, ApiJson(c): ApiJson<Credentials>) -> 
         "token": token,
         "user": { "id": id, "username": username, "role": role }
     }))
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+/// Смена своего пароля. Остальные сессии закрываются, текущая остаётся.
+async fn change_password(State(st): State<AppState>, user: AuthUser, ApiJson(p): ApiJson<PasswordChange>) -> ApiResult {
+    if p.new.chars().count() < 8 {
+        return Err(ApiError::bad("Пароль: не короче 8 символов"));
+    }
+    let mut db = st.db.acquire().await?;
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&mut *db).await?;
+    if !verify_password(&p.current, &hash) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "Текущий пароль неверен"));
+    }
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash_password(&p.new)?).bind(user.id).execute(&mut *db).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user.id)
+        .bind(&user.token_hash)
+        .execute(&mut *db)
+        .await?;
+    audit(&mut db, Some(user.id), "user.password_change", &user.username).await;
+    ok(json!({ "success": true }))
+}
+
+#[derive(Deserialize)]
+struct PasswordSet {
+    password: String,
+}
+
+/// Администратор задаёт пользователю новый пароль (например, если тот его забыл).
+/// Двухфакторный вход при этом сбрасывается: иначе потерявший телефон не войдёт.
+async fn admin_set_password(
+    State(st): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    ApiJson(p): ApiJson<PasswordSet>,
+) -> ApiResult {
+    user.require_admin()?;
+    if p.password.chars().count() < 8 {
+        return Err(ApiError::bad("Пароль: не короче 8 символов"));
+    }
+    let mut db = st.db.acquire().await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1").bind(id).fetch_optional(&mut *db).await?;
+    let name = name.ok_or_else(|| ApiError::not_found("Пользователь"))?;
+    sqlx::query("UPDATE users SET password_hash = $1, totp_enabled = false, totp_secret = NULL WHERE id = $2")
+        .bind(hash_password(&p.password)?)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(id)
+        .bind(&user.token_hash)
+        .execute(&mut *db)
+        .await?;
+    st.clear_failed_logins(&format!("login:{}", name.to_lowercase()));
+    audit(&mut db, Some(user.id), "user.password_reset", &name).await;
+    ok(json!({ "success": true }))
+}
+
+/// Первый шаг включения двухфакторного входа: выдаём секрет для приложения.
+async fn totp_setup(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    if user.totp_enabled {
+        return Err(ApiError::bad("Двухфакторный вход уже включён"));
+    }
+    let mut bytes = [0u8; 20];
+    OsRng.fill_bytes(&mut bytes);
+    let secret = base32_encode(&bytes);
+    sqlx::query("UPDATE users SET totp_secret = $1 WHERE id = $2").bind(&secret).bind(user.id).execute(&st.db).await?;
+    let uri = format!("otpauth://totp/TIP:{}?secret={secret}&issuer=TIP&digits=6&period=30", user.username);
+    ok(json!({ "success": true, "secret": secret, "uri": uri }))
+}
+
+#[derive(Deserialize)]
+struct CodeIn {
+    code: String,
+}
+
+/// Второй шаг: пользователь доказывает, что приложение настроено, введя код.
+async fn totp_enable(State(st): State<AppState>, user: AuthUser, ApiJson(c): ApiJson<CodeIn>) -> ApiResult {
+    let mut db = st.db.acquire().await?;
+    let secret: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = $1").bind(user.id).fetch_one(&mut *db).await?;
+    let secret = secret.ok_or_else(|| ApiError::bad("Сначала получите секрет"))?;
+    let step = totp_matches(&secret, &c.code, 0).ok_or_else(|| ApiError::bad("Код не подошёл. Проверьте время на телефоне."))?;
+    sqlx::query("UPDATE users SET totp_enabled = true, totp_last_step = $1 WHERE id = $2").bind(step).bind(user.id).execute(&mut *db).await?;
+    audit(&mut db, Some(user.id), "user.totp_on", &user.username).await;
+    ok(json!({ "success": true }))
+}
+
+#[derive(Deserialize)]
+struct PasswordOnly {
+    password: String,
+}
+
+async fn totp_disable(State(st): State<AppState>, user: AuthUser, ApiJson(p): ApiJson<PasswordOnly>) -> ApiResult {
+    let mut db = st.db.acquire().await?;
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&mut *db).await?;
+    if !verify_password(&p.password, &hash) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "Пароль неверен"));
+    }
+    sqlx::query("UPDATE users SET totp_enabled = false, totp_secret = NULL WHERE id = $1").bind(user.id).execute(&mut *db).await?;
+    audit(&mut db, Some(user.id), "user.totp_off", &user.username).await;
+    ok(json!({ "success": true }))
 }
 
 async fn logout(State(st): State<AppState>, user: AuthUser) -> ApiResult {
@@ -801,8 +1073,66 @@ async fn load_incident(db: &PgPool, id: i64) -> Result<(Value, Vec<Value>), ApiE
     Ok((incident, timeline))
 }
 
-async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    ok(incident_view(&st, id).await?)
+async fn get_incident(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+    let mut view = incident_view(&st, id).await?;
+    if !user.is_staff() {
+        redact_for_public(&mut view);
+    }
+    ok(view)
+}
+
+/// Скрывает часть значения индикатора: видно, что это за признак, но не сам номер или адрес.
+pub fn mask(kind: &str, value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let keep = |head: usize, tail: usize| -> String {
+        if chars.len() <= head + tail {
+            return "•••".to_string();
+        }
+        let start: String = chars[..head].iter().collect();
+        let end: String = chars[chars.len() - tail..].iter().collect();
+        format!("{start}•••{end}")
+    };
+    match kind {
+        "phone" => keep(5, 2),
+        "email" => match value.split_once('@') {
+            Some((name, domain)) => {
+                let zone = domain.rsplit('.').next().unwrap_or("");
+                format!("{}•••@•••.{zone}", name.chars().next().unwrap_or('•'))
+            }
+            None => "•••".to_string(),
+        },
+        "domain" => {
+            let zone = value.rsplit('.').next().unwrap_or("");
+            format!("{}•••.{zone}", chars.iter().take(2).collect::<String>())
+        }
+        "url" => {
+            let scheme = if value.starts_with("http://") { "http" } else { "https" };
+            format!("{scheme}://•••")
+        }
+        _ => keep(2, 0),
+    }
+}
+
+/// Вид карточки для обычного пользователя: без описания, ленты, отпечатков и
+/// подробностей связей; значения индикаторов скрыты частично.
+fn redact_for_public(view: &mut Value) {
+    view["restricted"] = json!(true);
+    view["incident"]["description"] = json!("");
+    if let Some(list) = view["indicators"].as_array_mut() {
+        for i in list {
+            let masked = mask(i["type"].as_str().unwrap_or(""), i["value"].as_str().unwrap_or(""));
+            i["value"] = json!(masked);
+            // Отпечаток тоже прячем: по нему номер телефона подбирается перебором.
+            i["sha256"] = json!("");
+        }
+    }
+    let count = view["matches"].as_array().map_or(0, Vec::len);
+    view["match_count"] = json!(count);
+    view["matches"] = json!([]);
+    view["timeline"] = json!([]);
+    if view["threat"].is_object() {
+        view["threat"]["reasons"] = json!([]);
+    }
 }
 
 /// Всё об инциденте: карточка, индикаторы, возможные связи, сеть, лента.
@@ -1733,6 +2063,24 @@ async fn list_audit(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     ok(json!({ "success": true, "entries": rows }))
 }
 
+/// Проверка журнала: каждая запись должна сходиться с отпечатком предыдущей.
+async fn verify_audit(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_admin()?;
+    let (total, broken, first): (i64, i64, Option<i64>) = sqlx::query_as(
+        "WITH chain AS (
+             SELECT seq, hash,
+                    audit_hash(lag(hash) OVER (ORDER BY seq), seq, user_id, action, details, created_at) AS expected,
+                    seq - lag(seq, 1, 0::bigint) OVER (ORDER BY seq) AS gap
+             FROM audit_log)
+         SELECT COUNT(*), COUNT(*) FILTER (WHERE hash IS DISTINCT FROM expected OR gap <> 1),
+                MIN(seq) FILTER (WHERE hash IS DISTINCT FROM expected OR gap <> 1)
+         FROM chain",
+    )
+    .fetch_one(&st.db)
+    .await?;
+    ok(json!({ "success": true, "records": total, "intact": broken == 0, "first_broken": first }))
+}
+
 // ---------- заявки ----------
 
 #[derive(Deserialize)]
@@ -2004,8 +2352,10 @@ async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     ok(json!({
         "success": true,
         "by_type": by_type.into_iter().map(|(t, c)| json!({ "type": t, "count": c })).collect::<Vec<_>>(),
+        // Самые частые индикаторы видят только следователь и администратор.
         "top_indicators": top
             .into_iter()
+            .filter(|_| user.is_staff())
             .map(|(t, v, c)| json!({ "type": t, "value": v, "incidents": c }))
             .collect::<Vec<_>>(),
         "incidents": counts[0],
@@ -2029,7 +2379,8 @@ fn like_pattern(q: &str) -> String {
     format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 
-async fn search(State(st): State<AppState>, _user: AuthUser, Query(p): Query<SearchQ>) -> ApiResult {
+async fn search(State(st): State<AppState>, user: AuthUser, Query(p): Query<SearchQ>) -> ApiResult {
+    user.require_staff()?;
     let q = p.q.trim();
     if q.chars().count() < 2 {
         return ok(json!({ "success": true, "incidents": [], "indicators": [] }));
@@ -2078,7 +2429,8 @@ struct IndicatorQ {
     value: String,
 }
 
-async fn indicator_page(State(st): State<AppState>, _user: AuthUser, Query(p): Query<IndicatorQ>) -> ApiResult {
+async fn indicator_page(State(st): State<AppState>, user: AuthUser, Query(p): Query<IndicatorQ>) -> ApiResult {
+    user.require_staff()?;
     let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(&format!(
         "SELECT inc.id, inc.title, inc.status, {created}, x.hash
          FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
@@ -2131,7 +2483,8 @@ async fn indicator_page(State(st): State<AppState>, _user: AuthUser, Query(p): Q
 
 /// Граф «инцидент — индикатор» для визуализатора. Пока строит ядро по точным
 /// совпадениям; позже эту работу заберёт Graph Engine.
-async fn graph(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
+async fn graph(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_staff()?;
     let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
         "SELECT x.incident_id, inc.title, inc.status, x.type, x.value
          FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
@@ -2405,7 +2758,8 @@ fn common_title(titles: &[&str]) -> String {
     count.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0))).map(|(t, _)| t.to_string()).unwrap_or_default()
 }
 
-async fn list_networks(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
+async fn list_networks(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_staff()?;
     let analysis = analysis(&st).await?;
     let rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT id, title, status FROM incidents").fetch_all(&st.db).await?;
     let info: HashMap<i64, (String, String)> = rows.into_iter().map(|(id, t, s)| (id, (t, s))).collect();
@@ -2436,7 +2790,8 @@ async fn list_networks(State(st): State<AppState>, _user: AuthUser) -> ApiResult
     }))
 }
 
-async fn get_network(State(st): State<AppState>, _user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+async fn get_network(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+    user.require_staff()?;
     let analysis = analysis(&st).await?;
     let cluster = analysis
         .clusters
@@ -2522,7 +2877,8 @@ struct PathQ {
 }
 
 /// Кратчайшая цепочка между двумя узлами: через какие индикаторы связаны два инцидента.
-async fn find_path(State(st): State<AppState>, _user: AuthUser, Query(p): Query<PathQ>) -> ApiResult {
+async fn find_path(State(st): State<AppState>, user: AuthUser, Query(p): Query<PathQ>) -> ApiResult {
+    user.require_staff()?;
     let edges = load_edges(&st.db).await?;
     let known = |id: &str| edges.iter().any(|(i, k, v)| format!("i:{i}") == id || format!("x:{k}:{v}") == id);
     if !known(&p.from) || !known(&p.to) {
@@ -2604,6 +2960,17 @@ async fn api_not_found() -> ApiError {
 
 // ---------- сборка приложения ----------
 
+/// Что браузеру разрешено на страницах платформы: скрипты и данные только со своего
+/// адреса. Стили в атрибутах нужны React, blob — фоновому потоку раскладки графа,
+/// data — картинке QR-кода.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+                   img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; \
+                   frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+
+fn security_header(name: &'static str, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::if_not_present(HeaderName::from_static(name), HeaderValue::from_static(value))
+}
+
 pub fn build_app(state: AppState, web_dir: &str) -> Router {
     let api = Router::new()
         .route("/health", get(health))
@@ -2611,6 +2978,11 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/me", get(me))
+        .route("/me/password", post(change_password))
+        .route("/me/totp/setup", post(totp_setup))
+        .route("/me/totp/enable", post(totp_enable))
+        .route("/me/totp/disable", post(totp_disable))
+        .route("/users/{id}/password", post(admin_set_password))
         .route("/incidents", get(list_incidents).post(create_incident))
         .route("/incidents/{id}", get(get_incident).patch(update_incident).delete(delete_incident))
         .route("/incidents/{id}/indicators/{indicator_id}", delete(delete_indicator))
@@ -2631,6 +3003,7 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/incidents/{id}/indicators", post(add_indicator))
         .route("/services", get(list_services).post(register_service))
         .route("/audit", get(list_audit))
+        .route("/audit/verify", get(verify_audit))
         .route("/stats", get(stats))
         .route("/search", get(search))
         .route("/indicator", get(indicator_page))
@@ -2646,6 +3019,11 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .nest("/api/v1", api)
         .fallback_service(ServeDir::new(web_dir))
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
+        .layer(security_header("content-security-policy", CSP))
+        .layer(security_header("x-content-type-options", "nosniff"))
+        .layer(security_header("x-frame-options", "DENY"))
+        .layer(security_header("referrer-policy", "no-referrer"))
+        .layer(security_header("permissions-policy", "camera=(), microphone=(), geolocation=()"))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(10),

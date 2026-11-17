@@ -5,3 +5,4 @@ data/
 config.env
 __pycache__/
 .env
+backups/

@@ -23,7 +23,7 @@ export function DashboardPage() {
   const staff = isStaff(user?.role);
   const stats = useQuery({ queryKey: ['stats'], queryFn: () => get<Stats>('/stats') });
   const incidents = useQuery({ queryKey: ['incidents'], queryFn: () => get<{ incidents: IncidentRow[] }>('/incidents') });
-  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph') });
+  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph'), enabled: staff });
   const services = useQuery({ queryKey: ['services'], queryFn: () => get<{ services: Service[] }>('/services'), enabled: admin });
   const requests = useQuery({ queryKey: ['requests'], queryFn: () => get<{ requests: RequestRow[] }>('/requests'), enabled: !admin });
 
@@ -63,7 +63,7 @@ export function DashboardPage() {
             ) : <Empty>{t('dash.noIncidents')}</Empty>}
           </Panel>
 
-          <Panel title={t('dash.top')}>
+          {staff && <Panel title={t('dash.top')}>
             {st.top_indicators.length ? (
               <div className="bars">
                 {st.top_indicators.map((x) => (
@@ -76,7 +76,7 @@ export function DashboardPage() {
                 ))}
               </div>
             ) : <Empty>{t('dash.topEmpty')}</Empty>}
-          </Panel>
+          </Panel>}
 
           {admin ? (
             <Panel title={t('dash.services')} right={<Link to="/services">{t('dash.registry')} →</Link>}>
@@ -110,11 +110,11 @@ export function DashboardPage() {
         </div>
 
         <div className="grid">
-          <Panel title={t('dash.visualizer')} right={<Link to="/graph">{t('dash.fullscreen')} →</Link>}>
+          {staff && <Panel title={t('dash.visualizer')} right={<Link to="/graph">{t('dash.fullscreen')} →</Link>}>
             {graph.data
               ? <Suspense fallback={<div className="viz mid"><Loading /></div>}><GraphView data={graph.data} size="mid" /></Suspense>
               : <div className="viz mid"><Loading /></div>}
-          </Panel>
+          </Panel>}
           <Panel title={t('dash.byType')}>
             {pie.length ? (
               <div className="pie">

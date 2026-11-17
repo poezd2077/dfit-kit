@@ -8,6 +8,9 @@
 #   ./run.sh docker        — вся платформа в контейнерах (docker compose)
 #   ./run.sh import-sqlite [файл] — перенести данные из старой базы SQLite (по умолчанию data/tip.db)
 #   ./run.sh set-password <логин> — новый пароль учётной записи (спросит пароль)
+#   ./run.sh backup [база] — резервная копия базы (по умолчанию tip) в папку backups/
+#   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое)
+#   ./run.sh prod          — всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
 #   ./run.sh stop          — остановить PostgreSQL
 set -e
 cd "$(dirname "$0")"
@@ -46,6 +49,12 @@ ensure_db() {  # создать базу, если её ещё нет
 
 case "$mode" in
   stop) dc stop; exit 0 ;;
+  prod)
+    [ -n "$TIP_DOMAIN" ] || { echo "Впишите в .env строку TIP_DOMAIN=ваш.домен (для пробы на этом компьютере — localhost)"; exit 2; }
+    shift
+    dc -f docker-compose.yml -f docker-compose.prod.yml --profile app up --build -d "$@"
+    echo "Платформа запущена: https://$TIP_DOMAIN${TIP_HTTPS_PORT:+:$TIP_HTTPS_PORT}"
+    exit 0 ;;
   docker) shift; exec_args=("$@"); dc --profile app up --build "${exec_args[@]}"; exit 0 ;;
 esac
 
@@ -53,6 +62,28 @@ dc up -d --wait db >/dev/null
 echo "PostgreSQL работает (127.0.0.1:${TIP_DB_PORT:-5433})."
 
 case "$mode" in
+  backup)
+    db="${2:-tip}"
+    mkdir -p backups
+    out="backups/$db-$(date +%Y%m%d-%H%M%S).sql.gz"
+    # --clean: при восстановлении старые таблицы сначала удаляются.
+    dc exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner | gzip > "$out"
+    gzip -t "$out"
+    chmod 600 "$out"
+    # Храним 14 последних копий каждой базы.
+    ls -1t backups/"$db"-*.sql.gz 2>/dev/null | tail -n +15 | xargs -r rm --
+    echo "Копия сохранена: $out ($(du -h "$out" | cut -f1))"; exit 0 ;;
+  restore)
+    file="$2"; db="${3:-tip}"
+    [ -f "$file" ] || { echo "Использование: ./run.sh restore <файл.sql.gz> [база]"; exit 2; }
+    if [ "$TIP_YES" != "1" ]; then
+      read -r -p "Содержимое базы «$db» будет заменено копией из $file. Продолжить? [да/нет] " answer
+      [ "$answer" = "да" ] || { echo "Отменено."; exit 1; }
+    fi
+    ensure_db "$db"
+    gunzip -c "$file" | psql_db "$db" >/dev/null
+    echo "База «$db» восстановлена из $file: инцидентов $(psql_db "$db" -tAc "SELECT COUNT(*) FROM incidents"), пользователей $(psql_db "$db" -tAc "SELECT COUNT(*) FROM users")."
+    exit 0 ;;
   demo-reset)
     psql_db tip -c "DROP DATABASE IF EXISTS tip_demo"
     echo "Демо-база удалена. Создать заново: ./run.sh demo"; exit 0 ;;

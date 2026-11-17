@@ -6,7 +6,7 @@ import { LANGUAGES, setLanguage } from './i18n';
 import { NotificationBell } from './Notifications';
 import { SearchBox } from './SearchBox';
 import { ErrorBoundary, Loading } from './ui';
-import { isAdmin } from './util';
+import { isAdmin, isStaff } from './util';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
 import { IncidentsPage } from './pages/Incidents';
@@ -15,6 +15,7 @@ import { IndicatorPage } from './pages/Indicator';
 import { RequestsPage } from './pages/Requests';
 import { ServicesPage, UsersPage, AuditPage } from './pages/Admin';
 import { NetworksPage } from './pages/Networks';
+import { ProfilePage } from './pages/Profile';
 
 // Граф на весь экран тянет Sigma.js — грузим его только когда он нужен.
 const GraphPage = lazy(() => import('./pages/Graph'));
@@ -33,14 +34,15 @@ function Header() {
   const { user, logout } = useAuth();
   const { t } = useTranslation();
   if (!user) return null;
-  const links: [string, string][] = [
-    ['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')], ['/networks', t('nav.networks')], ['/graph', t('nav.graph')],
-  ];
+  const staff = isStaff(user.role);
+  // Сети, граф и поиск раскрывают номера и адреса, поэтому обычному пользователю их нет.
+  const links: [string, string][] = [['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')]];
+  if (staff) links.push(['/networks', t('nav.networks')], ['/graph', t('nav.graph')]);
   if (isAdmin(user.role)) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
   return (
     <header id="top">
       <Link className="brand" to="/"><span className="mark">◆</span>TIP</Link>
-      <SearchBox />
+      {staff ? <SearchBox /> : <span className="search" />}
       <nav aria-label="Разделы">
         {links.map(([to, text]) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => (isActive ? 'on' : undefined)}>{text}</NavLink>
@@ -48,7 +50,7 @@ function Header() {
       </nav>
       <div className="who">
         <NotificationBell />
-        <span>{user.username} · {t('role.' + user.role)}</span>
+        <Link className="me" to="/profile" title={t('sec.profile')}>{user.username} · {t('role.' + user.role)}</Link>
         <LanguageSelect />
         <button className="ghost" onClick={() => void logout()}>{t('common.logout')}</button>
       </div>
@@ -74,6 +76,7 @@ export function App() {
     );
   }
   const admin = isAdmin(user.role);
+  const staff = isStaff(user.role);
   return (
     <>
       <Header />
@@ -84,11 +87,12 @@ export function App() {
             <Route path="/" element={<DashboardPage />} />
             <Route path="/incidents" element={<IncidentsPage />} />
             <Route path="/incidents/:id" element={<IncidentPage />} />
-            <Route path="/indicator/:type/*" element={<IndicatorPage />} />
             <Route path="/requests" element={<RequestsPage />} />
-            <Route path="/graph" element={<GraphPage />} />
-            <Route path="/networks" element={<NetworksPage />} />
-            <Route path="/networks/:id" element={<NetworkPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            {staff && <Route path="/indicator/:type/*" element={<IndicatorPage />} />}
+            {staff && <Route path="/graph" element={<GraphPage />} />}
+            {staff && <Route path="/networks" element={<NetworksPage />} />}
+            {staff && <Route path="/networks/:id" element={<NetworkPage />} />}
             {admin && <Route path="/services" element={<ServicesPage />} />}
             {admin && <Route path="/users" element={<UsersPage />} />}
             {admin && <Route path="/audit" element={<AuditPage />} />}

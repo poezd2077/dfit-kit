@@ -102,6 +102,18 @@ export const ru = {
     registrar: 'Регистратор', nameservers: 'Серверы имён', addresses: 'IP-адреса', unknown: 'нет данных', fetched: 'Проверил {{who}}, {{when}} UTC',
     summary: 'Коротко о сети', summaryNote: 'Описание составлено по шаблону из данных сети, без ИИ.',
   },
+  sec: {
+    profile: 'Профиль', code: 'Код из приложения', codeHint: 'Шесть цифр из приложения-аутентификатора', password: 'Пароль',
+    changePassword: 'Сменить пароль', current: 'Текущий пароль', newPassword: 'Новый пароль · не короче 8 символов', changed: 'Пароль изменён. Другие ваши сессии закрыты.',
+    twoFactor: 'Двухфакторный вход', on: 'включён', off: 'выключен',
+    twoFactorHint: 'При входе, кроме пароля, нужен будет код из приложения-аутентификатора на телефоне. Украденного пароля для входа не хватит.',
+    enable: 'Включить', scan: 'Отсканируйте код приложением-аутентификатором или введите ключ вручную, затем впишите шесть цифр из приложения.',
+    key: 'Ключ', confirm: 'Подтвердить', enabled: 'Двухфакторный вход включён', disable: 'Выключить', disableHint: 'Чтобы выключить, введите пароль.',
+    disabled: 'Двухфакторный вход выключен', setPassword: 'Задать пароль', newFor: 'Новый пароль для {{name}} (не короче 8 символов):',
+    passwordSet: 'Пароль для {{name}} задан. Двухфакторный вход у него сброшен.', restricted: 'Вы видите инцидент в обезличенном виде: номера и адреса скрыты частично, описание и лента доступны только следователю.',
+    matchCount: 'Связанных инцидентов: {{n}}. Подробности видит следователь.', auditOk: 'Журнал цел: {{n}} записей сходятся',
+    auditBroken: 'Журнал изменён: цепочка не сходится с записи №{{n}}', auditHint: 'Каждая запись хранит отпечаток предыдущей. Изменить или удалить запись в платформе нельзя, а правка в обход запрета видна здесь.',
+  },
   audit: { title: 'Журнал действий', last: 'последние 100', events: 'События', time: 'Время (UTC)', user: 'Пользователь', action: 'Действие', details: 'Детали' },
 };
 
@@ -210,6 +222,18 @@ export const en: Dict = {
     registrar: 'Registrar', nameservers: 'Name servers', addresses: 'IP addresses', unknown: 'no data', fetched: 'Checked by {{who}}, {{when}} UTC',
     summary: 'The network in brief', summaryNote: 'The description is built from a template over the network data, without AI.',
   },
+  sec: {
+    profile: 'Profile', code: 'Authenticator code', codeHint: 'Six digits from your authenticator app', password: 'Password',
+    changePassword: 'Change password', current: 'Current password', newPassword: 'New password · at least 8 characters', changed: 'Password changed. Your other sessions are closed.',
+    twoFactor: 'Two-factor sign-in', on: 'on', off: 'off',
+    twoFactorHint: 'Besides the password, signing in will require a code from an authenticator app on your phone. A stolen password alone will not be enough.',
+    enable: 'Enable', scan: 'Scan the code with an authenticator app or enter the key manually, then type the six digits from the app.',
+    key: 'Key', confirm: 'Confirm', enabled: 'Two-factor sign-in is on', disable: 'Disable', disableHint: 'Enter your password to disable.',
+    disabled: 'Two-factor sign-in is off', setPassword: 'Set password', newFor: 'New password for {{name}} (at least 8 characters):',
+    passwordSet: 'Password for {{name}} is set. Their two-factor sign-in was reset.', restricted: 'You see this incident in anonymised form: numbers and addresses are partly hidden; the description and timeline are for investigators only.',
+    matchCount: 'Linked incidents: {{n}}. Details are visible to investigators.', auditOk: 'Log intact: {{n}} records match',
+    auditBroken: 'Log altered: the chain breaks at record #{{n}}', auditHint: 'Each record stores the fingerprint of the previous one. Records cannot be changed or deleted in the platform, and a change made around that ban shows up here.',
+  },
   audit: { title: 'Audit log', last: 'last 100', events: 'Events', time: 'Time (UTC)', user: 'User', action: 'Action', details: 'Details' },
 };
 
@@ -315,6 +339,18 @@ export const kk: Dict = {
     notChecked: 'Сайт әлі тексерілген жоқ.', registered: 'Тіркелген', age: '{{n}} күн бұрын', young: 'бір айға толмаған', expires: 'Төленген мерзімі',
     registrar: 'Тіркеуші', nameservers: 'Атаулар серверлері', addresses: 'IP-мекенжайлар', unknown: 'дерек жоқ', fetched: '{{who}} тексерді, {{when}} UTC',
     summary: 'Желі туралы қысқаша', summaryNote: 'Сипаттама желі деректерінен үлгі бойынша жасалған, ЖИ қолданылмаған.',
+  },
+  sec: {
+    profile: 'Профиль', code: 'Қолданбадағы код', codeHint: 'Аутентификатор қолданбасындағы алты сан', password: 'Құпиясөз',
+    changePassword: 'Құпиясөзді өзгерту', current: 'Ағымдағы құпиясөз', newPassword: 'Жаңа құпиясөз · кемінде 8 таңба', changed: 'Құпиясөз өзгертілді. Басқа сессияларыңыз жабылды.',
+    twoFactor: 'Екі факторлы кіру', on: 'қосулы', off: 'өшірулі',
+    twoFactorHint: 'Кірген кезде құпиясөзден бөлек телефондағы аутентификатор қолданбасының коды қажет болады. Ұрланған құпиясөз жеткіліксіз болады.',
+    enable: 'Қосу', scan: 'Кодты аутентификатор қолданбасымен сканерлеңіз немесе кілтті қолмен енгізіңіз, содан кейін қолданбадағы алты санды жазыңыз.',
+    key: 'Кілт', confirm: 'Растау', enabled: 'Екі факторлы кіру қосылды', disable: 'Өшіру', disableHint: 'Өшіру үшін құпиясөзді енгізіңіз.',
+    disabled: 'Екі факторлы кіру өшірілді', setPassword: 'Құпиясөз орнату', newFor: '{{name}} үшін жаңа құпиясөз (кемінде 8 таңба):',
+    passwordSet: '{{name}} үшін құпиясөз орнатылды. Оның екі факторлы кіруі өшірілді.', restricted: 'Сіз оқиғаны иесіздендірілген түрде көріп тұрсыз: нөмірлер мен мекенжайлар ішінара жасырылған, сипаттама мен таспа тек тергеушіге қолжетімді.',
+    matchCount: 'Байланысқан оқиғалар: {{n}}. Толығырақ тергеуші көреді.', auditOk: 'Журнал бүтін: {{n}} жазба сәйкес келеді',
+    auditBroken: 'Журнал өзгертілген: тізбек №{{n}} жазбадан бастап сәйкес келмейді', auditHint: 'Әр жазба алдыңғысының таңбасын сақтайды. Платформада жазбаны өзгерту не жою мүмкін емес, ал тыйымды айналып өтіп жасалған түзету осы жерден көрінеді.',
   },
   audit: { title: 'Әрекеттер журналы', last: 'соңғы 100', events: 'Оқиғалар', time: 'Уақыт (UTC)', user: 'Пайдаланушы', action: 'Әрекет', details: 'Мәліметтер' },
 };

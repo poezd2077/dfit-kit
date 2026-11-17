@@ -252,3 +252,11 @@ button:disabled { opacity: .4; cursor: default; }
 .threat ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
 .threat li .mono { display: inline-block; min-width: 30px; }
 .note.markers { color: var(--warn); }
+
+/* профиль и безопасность */
+.who a.me { color: var(--dim); }
+.who a.me:hover { color: var(--text); }
+.note.restricted { border-left: 2px solid var(--warn); padding: 6px 10px; margin: 0 0 12px; color: var(--text); }
+.qr { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin: 10px 0; }
+.qr img { width: 180px; height: 180px; background: #fff; padding: 8px; image-rendering: pixelated; }
+.qr .key { font: 13px var(--mono); overflow-wrap: anywhere; letter-spacing: .08em; }

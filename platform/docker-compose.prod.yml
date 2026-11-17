@@ -1,0 +1,31 @@
+# Дополнение к docker-compose.yml для работы в сети: HTTPS через Caddy.
+#   ./run.sh prod
+# Наружу открыт только Caddy. Ядро и база с хоста больше недоступны.
+services:
+  caddy:
+    profiles: ["app"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      TIP_DOMAIN: ${TIP_DOMAIN:?впишите TIP_DOMAIN в .env}
+    ports:
+      - "${TIP_HTTP_PORT:-80}:80"
+      - "${TIP_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  core:
+    ports: !reset []
+    environment:
+      # Адрес клиента берём из заголовка, который ставит Caddy (для защиты от подбора пароля).
+      TIP_TRUST_PROXY: "1"
+
+  db:
+    ports: !reset []
+
+volumes:
+  caddy_data:
+  caddy_config:

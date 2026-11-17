@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
 
@@ -14,15 +15,21 @@ export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState('');
+  const [needCode, setNeedCode] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
-      if (isLogin) await auth.login(username, password);
+      if (isLogin) await auth.login(username, password, code);
       else await auth.register(username, email, password);
       navigate('/', { replace: true });
-    } catch (err) { toast.error(err); } finally { setBusy(false); }
+    } catch (err) {
+      // Пароль верный, но включён двухфакторный вход: показываем поле для кода.
+      if (err instanceof ApiError && err.code === 'totp_required') setNeedCode(true);
+      else toast.error(err);
+    } finally { setBusy(false); }
   };
 
   return (
@@ -43,6 +50,14 @@ export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
           <label htmlFor="p">{isLogin ? t('auth.password') : t('auth.passwordHint')}</label>
           <input id="p" type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} required
             value={password} onChange={(e) => setPassword(e.target.value)} />
+          {isLogin && needCode && (
+            <>
+              <label htmlFor="c">{t('sec.code')}</label>
+              <input id="c" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" required autoFocus
+                aria-describedby="c-hint" value={code} onChange={(e) => setCode(e.target.value)} />
+              <p className="note" id="c-hint">{t('sec.codeHint')}</p>
+            </>
+          )}
           <div className="actions"><button disabled={busy}>{isLogin ? t('auth.signIn') : t('auth.signUp')}</button></div>
         </div>
       </form>
