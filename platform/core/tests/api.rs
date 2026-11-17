@@ -1139,3 +1139,111 @@ async fn phones_from_the_database_are_checked_by_osint_service() {
         assert!(actions.iter().any(|x| x == a), "нет {a} в журнале: {actions:?}");
     }
 }
+
+async fn internal(app: &Router, method: &str, path: &str, token: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(path).header("x-service-token", token);
+    let req = match body {
+        Some(b) => {
+            req = req.header("content-type", "application/json");
+            req.body(Body::from(b.to_string())).unwrap()
+        }
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn collector_findings_queue() {
+    let app = app().await;
+    let (admin, inv, citizen) = three_roles(&app).await;
+    let body = json!({ "title": "Звонок", "indicators": [{ "type": "domain", "value": "known-phish.test" }] });
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    // Настройки для сервиса — только по токену; по умолчанию есть бренды и ключевые слова.
+    let (s, _) = internal(&app, "GET", "/api/v1/internal/collector/config", "wrong", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, cfg) = internal(&app, "GET", "/api/v1/internal/collector/config", "test-token", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(cfg["brands"].as_array().unwrap().iter().any(|b| b == "kaspi.kz"));
+    assert_eq!(cfg["feeds_enabled"], true);
+
+    // Находки: из фида со всего мира остаётся только то, что уже есть в базе.
+    let items = json!({ "items": [
+        { "source": "feed:openphish", "type": "url", "value": "https://known-phish.test/pay", "keep_if_known": true },
+        { "source": "feed:openphish", "type": "url", "value": "https://elsewhere.test/x", "keep_if_known": true },
+        { "source": "ct", "type": "domain", "value": "kaspi-bonus.test", "matched": "kaspi", "context": "Новый сертификат" },
+        { "source": "telegram:police_kz", "type": "phone", "value": "8 707 123 45 67", "context": "Звонят от банка", "url": "https://t.me/police_kz/10" },
+        { "source": "telegram:police_kz", "type": "phone", "value": "12", "context": "мусор" },
+        { "source": "ct", "type": "domain", "value": "kaspi-bonus.test" },
+    ] });
+    let (s, v) = internal(&app, "POST", "/api/v1/internal/findings", "test-token", Some(items)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stored"], 4, "чужая ссылка и мусор не сохраняются");
+
+    // Очередь видит следователь; совпадения с базой — первыми, повтор увеличил счётчик.
+    let (s, _) = call(&app, "GET", "/api/v1/findings", Some(&citizen), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (_, v) = call(&app, "GET", "/api/v1/findings", Some(&inv), None).await;
+    assert_eq!(v["total"], 3);
+    let f = v["findings"].as_array().unwrap();
+    assert_eq!((f[0]["value"].clone(), f[0]["known"].clone()), (json!("https://known-phish.test/pay"), json!(true)));
+    let ct = f.iter().find(|x| x["source"] == "ct").unwrap();
+    assert_eq!(ct["seen"], 2);
+    assert_eq!(ct["status"], "new");
+    let (_, v) = call(&app, "GET", "/api/v1/findings?source=telegram", Some(&inv), None).await;
+    assert_eq!(v["findings"][0]["value"], "+77071234567");
+    let phone_id = v["findings"][0]["id"].as_i64().unwrap();
+
+    // Принять: новый инцидент с индикатором и источником в описании.
+    let (s, v) = call(&app, "POST", &format!("/api/v1/findings/{phone_id}/accept"), Some(&inv), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let inc = v["incident_id"].as_i64().unwrap();
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{inc}"), Some(&inv), None).await;
+    assert_eq!(v["indicators"][0]["value"], "+77071234567");
+    assert!(v["incident"]["description"].as_str().unwrap().contains("https://t.me/police_kz/10"));
+    let (s, _) = call(&app, "POST", &format!("/api/v1/findings/{phone_id}/accept"), Some(&inv), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "дважды не принимается");
+
+    // Принять в существующий инцидент.
+    let ct_id = ct["id"].as_i64().unwrap();
+    let (s, v) = call(&app, "POST", &format!("/api/v1/findings/{ct_id}/accept"), Some(&inv), Some(json!({ "incident_id": 1 }))).await;
+    assert_eq!((s, v["incident_id"].clone()), (StatusCode::OK, json!(1)));
+
+    // Отклонить; повтор той же находки решение не меняет.
+    let (_, v) = call(&app, "GET", "/api/v1/findings", Some(&inv), None).await;
+    let last = v["findings"][0]["id"].as_i64().unwrap();
+    let (_, v) = call(&app, "POST", "/api/v1/findings/reject", Some(&inv), Some(json!({ "ids": [last], "comment": "сайт банка-партнёра" }))).await;
+    assert_eq!(v["rejected"], 1);
+    let again = json!({ "items": [{ "source": "feed:openphish", "type": "url", "value": "https://known-phish.test/pay", "keep_if_known": true }] });
+    internal(&app, "POST", "/api/v1/internal/findings", "test-token", Some(again)).await;
+    let (_, v) = call(&app, "GET", "/api/v1/findings", Some(&inv), None).await;
+    assert_eq!(v["total"], 0);
+    assert_eq!((v["counts"]["accepted"].clone(), v["counts"]["rejected"].clone()), (json!(2), json!(1)));
+
+    // Страница индикатора показывает, где он встречался.
+    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=domain&value=known-phish.test", Some(&inv), None).await;
+    assert_eq!(v["sightings"][0]["source"], "feed:openphish");
+
+    // Настройки сбора меняет администратор; короткие ключевые слова не принимаются.
+    let mut c = cfg.clone();
+    c["keywords"] = json!(["olx"]);
+    let (s, _) = call(&app, "PUT", "/api/v1/settings/collector", Some(&admin), Some(c.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    c["keywords"] = json!(["kaspi"]);
+    c["channels"] = json!(["@police_kz"]);
+    c["ct_enabled"] = json!(false);
+    let (s, _) = call(&app, "PUT", "/api/v1/settings/collector", Some(&inv), Some(c.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "PUT", "/api/v1/settings/collector", Some(&admin), Some(c)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, cfg) = internal(&app, "GET", "/api/v1/internal/collector/config", "test-token", None).await;
+    assert_eq!((cfg["channels"].clone(), cfg["ct_enabled"].clone()), (json!(["@police_kz"]), json!(false)));
+    let (_, v) = call(&app, "GET", "/api/v1/settings/collector", Some(&admin), None).await;
+    assert_eq!(v["service_up"], false);
+    let (s, _) = call(&app, "POST", "/api/v1/collector/run", Some(&admin), Some(json!({ "source": "feeds" }))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}

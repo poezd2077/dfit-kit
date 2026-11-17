@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { get, patch, post } from '../api';
+import { get, patch, post, put } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import type { AuditCheck, AuditEntry, OsintSettings, Role, Service, User } from '../types';
+import type { AuditCheck, AuditEntry, CollectorConfig, CollectorSettings, OsintSettings, Role, Service, User } from '../types';
 import { Dash, Empty, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
 
 const ROLES: Role[] = ['admin', 'investigator', 'user'];
@@ -47,6 +47,7 @@ export function ServicesPage() {
         </Panel>
         <p className="note">{t('svcs.note')}</p>
         <OsintSettingsPanel />
+        <CollectorPanel />
         <Panel title={t('svcs.manual')} flush={false}>
           <form onSubmit={add}>
             <div className="row">
@@ -58,6 +59,66 @@ export function ServicesPage() {
         </Panel>
       </div>
     </div>
+  );
+}
+
+const SOURCES = ['feeds', 'ct', 'dnstwist', 'telegram'] as const;
+const lines = (v: string) => v.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+
+function CollectorPanel() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ['collector-settings'], queryFn: () => get<CollectorSettings>('/settings/collector'), refetchInterval: 15_000 });
+  const [draft, setDraft] = useState<{ brands: string; keywords: string; channels: string } | null>(null);
+  if (!data) return null;
+  const c = data.config;
+  const text = draft ?? { brands: c.brands.join('\n'), keywords: c.keywords.join(', '), channels: c.channels.join('\n') };
+  const save = async (change: Partial<CollectorConfig>) => {
+    try {
+      await put('/settings/collector', { ...c, ...change });
+      toast.show(t('osint.saved'));
+      setDraft(null);
+    } catch (e) { toast.error(e); }
+    await qc.invalidateQueries({ queryKey: ['collector-settings'] });
+  };
+  const run = async (source: string) => {
+    try { await post('/collector/run', { source }); toast.show(t('col.runStarted')); } catch (e) { toast.error(e); }
+  };
+  const h = data.health;
+  return (
+    <Panel title={t('col.title')} right={<ServiceTag status={data.service_up ? 'up' : 'down'} />} flush={false}>
+      <Table heads={[t('col.source'), t('col.on'), t('col.lastRun'), t('col.sent'), t('col.state'), '']}>
+        {SOURCES.map((s) => {
+          const st = h?.sources[s];
+          const key = (s + '_enabled') as keyof CollectorConfig;
+          const missing = s === 'ct' && h && !h.certstream;
+          return (
+            <tr key={s}>
+              <td>{t('col.src.' + s)}<div className="dim">{t('col.about.' + s)}</div></td>
+              <td><input type="checkbox" aria-label={t('col.src.' + s)} checked={!!c[key]} onChange={(e) => void save({ [key]: e.target.checked })} /></td>
+              <td className="mono dim">{st?.last_run ?? '—'}</td>
+              <td className="mono">{st ? st.sent : '—'}{st?.checked ? <div className="dim">{t('col.checked', { n: st.checked })}</div> : null}</td>
+              <td className="wrap">{st?.running ? <span className="tag hit">{t('col.running')}</span>
+                : missing ? <span className="dim">{t('col.needCertstream')}</span>
+                : st?.error ? <span className="dim">{st.error}</span> : st?.last_ok ? <span className="tag up">{t('col.ok')}</span> : <span className="dim">—</span>}</td>
+              <td className="num">{s !== 'ct' && <button className="ghost" disabled={!data.service_up || !c[key]} onClick={() => void run(s)}>{t('col.runNow')}</button>}</td>
+            </tr>
+          );
+        })}
+      </Table>
+      <div className="grid g3" style={{ marginTop: 12 }}>
+        <div><label htmlFor="cb">{t('col.brands')}</label>
+          <textarea id="cb" rows={6} value={text.brands} onChange={(e) => setDraft({ ...text, brands: e.target.value })} /></div>
+        <div><label htmlFor="ck">{t('col.keywords')}</label>
+          <textarea id="ck" rows={6} value={text.keywords} onChange={(e) => setDraft({ ...text, keywords: e.target.value })} /></div>
+        <div><label htmlFor="cc">{t('col.channels')}</label>
+          <textarea id="cc" rows={6} placeholder="@channel_name" value={text.channels} onChange={(e) => setDraft({ ...text, channels: e.target.value })} /></div>
+      </div>
+      <div className="actions"><button disabled={!draft} onClick={() => void save({ brands: lines(text.brands), keywords: lines(text.keywords), channels: lines(text.channels) })}>{t('col.save')}</button></div>
+      <p className="note">{t('col.hint')}</p>
+      {h && (!h.urlhaus || !h.phishtank) && <p className="note">{t('col.keysHint')}</p>}
+    </Panel>
   );
 }
 

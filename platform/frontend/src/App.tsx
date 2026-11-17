@@ -13,6 +13,7 @@ import { IncidentsPage } from './pages/Incidents';
 import { IncidentPage } from './pages/Incident';
 import { IndicatorPage } from './pages/Indicator';
 import { RequestsPage } from './pages/Requests';
+import { FindingsPage } from './pages/Findings';
 import { ServicesPage, UsersPage, AuditPage } from './pages/Admin';
 import { NetworksPage } from './pages/Networks';
 import { ProfilePage } from './pages/Profile';
@@ -37,7 +38,7 @@ function Header() {
   const staff = isStaff(user.role);
   // Сети, граф и поиск раскрывают номера и адреса, поэтому обычному пользователю их нет.
   const links: [string, string][] = [['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')]];
-  if (staff) links.push(['/networks', t('nav.networks')], ['/graph', t('nav.graph')]);
+  if (staff) links.push(['/findings', t('nav.findings')], ['/networks', t('nav.networks')], ['/graph', t('nav.graph')]);
   if (isAdmin(user.role)) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
   return (
     <header id="top">
@@ -91,6 +92,7 @@ export function App() {
             <Route path="/profile" element={<ProfilePage />} />
             {staff && <Route path="/indicator/:type/*" element={<IndicatorPage />} />}
             {staff && <Route path="/graph" element={<GraphPage />} />}
+            {staff && <Route path="/findings" element={<FindingsPage />} />}
             {staff && <Route path="/networks" element={<NetworksPage />} />}
             {staff && <Route path="/networks/:id" element={<NetworkPage />} />}
             {admin && <Route path="/services" element={<ServicesPage />} />}

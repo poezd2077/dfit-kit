@@ -287,3 +287,12 @@ ul.mentions { list-style: none; margin: 0; padding: 0; }
 ul.mentions li { padding: 8px 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); overflow-wrap: anywhere; }
 ul.mentions li:last-child { border-bottom: 0; }
 ul.mentions .note { margin: 4px 0 0; }
+
+/* Находки из открытых источников */
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) { .g3 { grid-template-columns: minmax(0, 1fr); } }
+.finding-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.finding-head input[type=checkbox] { width: auto; }
+input.narrow { max-width: 130px; }
+.row.tabs { flex-wrap: wrap; align-items: center; }
+.row.tabs select { max-width: 260px; }

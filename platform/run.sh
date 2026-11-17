@@ -12,7 +12,8 @@
 #   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое)
 #   ./run.sh prod          — всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
 #   ./run.sh searxng       — поднять свой поисковик SearXNG для поиска упоминаний номеров (один раз)
-#   ./run.sh stop          — остановить PostgreSQL и SearXNG
+#   ./run.sh certstream    — один раз: свой поток новых сертификатов для Collector Service (много трафика)
+#   ./run.sh stop          — остановить PostgreSQL, SearXNG и certstream
 set -e
 cd "$(dirname "$0")"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -20,19 +21,21 @@ mode="${1:-run}"
 
 rand() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
-# OSINT Service (Python) живёт в своём окружении services/osint/.venv.
-# Ставится один раз и обновляется, когда меняется requirements.txt. Не вышло — платформа работает без него.
+# Python-сервисы с зависимостями (OSINT, Collector) живут каждый в своём окружении services/<имя>/.venv.
+# Ставится один раз и обновляется, когда меняется requirements.txt. Не вышло — платформа работает без сервиса.
 OSINT_PY=services/osint/.venv/bin/python
-osint_env() {
-  local dir=services/osint stamp=services/osint/.venv/.requirements
-  if [ -x "$OSINT_PY" ] && cmp -s "$dir/requirements.txt" "$stamp"; then return 0; fi
-  echo "Готовлю окружение OSINT Service…"
+COLLECTOR_PY=services/collector/.venv/bin/python
+py_env() {
+  local dir=services/$1 py=services/$1/.venv/bin/python stamp=services/$1/.venv/.requirements
+  if [ -x "$py" ] && cmp -s "$dir/requirements.txt" "$stamp"; then return 0; fi
+  echo "Готовлю окружение services/$1…"
   if command -v uv >/dev/null; then
-    uv venv -q "$dir/.venv" && uv pip install -q --python "$OSINT_PY" -r "$dir/requirements.txt"
+    uv venv -q "$dir/.venv" && uv pip install -q --python "$py" -r "$dir/requirements.txt"
   else
-    python3 -m venv "$dir/.venv" && "$OSINT_PY" -m pip install -q -r "$dir/requirements.txt"
+    python3 -m venv "$dir/.venv" && "$py" -m pip install -q -r "$dir/requirements.txt"
   fi && cp "$dir/requirements.txt" "$stamp"
 }
+osint_env() { py_env osint; }
 
 # .env: пароль базы, токен сервисов, почта админа. Создаётся один раз.
 if [ ! -f .env ]; then
@@ -63,7 +66,15 @@ ensure_db() {  # создать базу, если её ещё нет
 }
 
 case "$mode" in
-  stop) dc --profile searxng stop; exit 0 ;;
+  stop) dc --profile searxng --profile certstream stop; exit 0 ;;
+  certstream)
+    # Свой certstream-server-go: читает журналы сертификатов и отдаёт поток новых доменов.
+    grep -q '^COLLECTOR_CERTSTREAM_URL=' .env || echo "COLLECTOR_CERTSTREAM_URL=ws://127.0.0.1:${CERTSTREAM_PORT:-8091}/domains-only" >> .env
+    grep -q '^COLLECTOR_CERTSTREAM_URL_DOCKER=' .env || echo "COLLECTOR_CERTSTREAM_URL_DOCKER=ws://certstream:8080/domains-only" >> .env
+    set -a; . ./.env; set +a
+    dc --profile certstream up -d certstream
+    echo "certstream запущен: $COLLECTOR_CERTSTREAM_URL. Перезапустите ./run.sh — Collector Service начнёт следить за новыми доменами."
+    exit 0 ;;
   searxng)
     # Свой SearXNG: ключ и адреса пишутся в .env один раз, дальше ./run.sh поднимает его сам.
     grep -q '^SEARXNG_SECRET=' .env || echo "SEARXNG_SECRET=$(rand)" >> .env
@@ -83,6 +94,7 @@ case "$mode" in
     exit 0 ;;
   docker)
     shift; profiles=(--profile app); [ -n "$OSINT_SEARXNG_URL_DOCKER" ] && profiles+=(--profile searxng)
+    [ -n "$COLLECTOR_CERTSTREAM_URL_DOCKER" ] && profiles+=(--profile certstream)
     dc "${profiles[@]}" up --build "$@"; exit 0 ;;
 esac
 
@@ -91,6 +103,10 @@ echo "PostgreSQL работает (127.0.0.1:${TIP_DB_PORT:-5433})."
 # Свой SearXNG, если его поднимали командой ./run.sh searxng.
 if [ -n "$SEARXNG_SECRET" ] && [ "$OSINT_SEARXNG_URL" = "http://127.0.0.1:${SEARXNG_PORT:-8888}" ]; then
   dc --profile searxng up -d searxng >/dev/null 2>&1 && echo "SearXNG работает ($OSINT_SEARXNG_URL)." || echo "SearXNG не запустился — поиск упоминаний недоступен."
+fi
+# Свой certstream, если его поднимали командой ./run.sh certstream.
+if [ "$COLLECTOR_CERTSTREAM_URL" = "ws://127.0.0.1:${CERTSTREAM_PORT:-8091}/domains-only" ]; then
+  dc --profile certstream up -d certstream >/dev/null 2>&1 && echo "certstream работает ($COLLECTOR_CERTSTREAM_URL)." || echo "certstream не запустился — новые сертификаты не отслеживаются."
 fi
 
 case "$mode" in
@@ -125,6 +141,7 @@ case "$mode" in
     TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
     (cd services/analyzer && python3 -B -m unittest -q test_analysis)
     osint_env && (cd services/osint && .venv/bin/python -B -m unittest -q test_service)
+    (cd services/collector && python3 -B -m unittest -q test_collector)
     (cd frontend && { [ -d node_modules ] || npm ci --no-fund --no-audit; } && npm run typecheck && npm test); exit $? ;;
   import-sqlite)
     src="${2:-data/tip.db}"
@@ -174,6 +191,11 @@ if [ "$mode" != "core" ]; then
     "$OSINT_PY" -B services/osint/service.py & pids+=($!)
   else
     echo "OSINT Service не запущен: не удалось подготовить окружение (нужен uv или python3-venv)."
+  fi
+  if py_env collector; then
+    "$COLLECTOR_PY" -B services/collector/service.py & pids+=($!)
+  else
+    echo "Collector Service не запущен: не удалось подготовить окружение (нужен uv или python3-venv)."
   fi
 fi
 

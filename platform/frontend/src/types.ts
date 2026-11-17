@@ -56,7 +56,7 @@ export interface TypeCount { type: IndicatorType; count: number }
 export interface TopIndicator { type: IndicatorType; value: string; incidents: number }
 export interface Stats {
   incidents: number; open: number; indicators: number; links: number;
-  services_up: number; services: number; pending_requests: number;
+  services_up: number; services: number; pending_requests: number; new_findings?: number;
   by_type: TypeCount[]; top_indicators: TopIndicator[];
 }
 export interface SearchResult {
@@ -67,6 +67,7 @@ export interface IndicatorPage {
   indicator: { type: IndicatorType; value: string; sha256: string; host: string | null };
   enrichment: Enrichment | null;
   osint?: PhoneOsint | null;
+  sightings?: Sighting[];
   incidents: { id: number; title: string; status: IncidentStatus; created_at: string }[];
   related: { type: IndicatorType; value: string; incidents: number }[];
 }
@@ -114,4 +115,28 @@ export interface OsintSettings {
   mentions_enabled: boolean; daily_limit: number; min_incidents: number;
   service_up: boolean; mentions_available: boolean; mentions_reason: string | null;
   phones: number; offline_checked: number; mentions_checked: number; mentions_today: number; candidates: number;
+}
+
+export type FindingStatus = 'new' | 'accepted' | 'rejected';
+export interface Finding {
+  id: number; source: string; type: IndicatorType; value: string; matched: string | null; context: string;
+  url: string | null; first_seen: string; last_seen: string; seen: number; status: FindingStatus;
+  incident_id: number | null; reviewer: string | null; comment: string; known: boolean;
+}
+export interface FindingList {
+  findings: Finding[]; total: number; counts: Partial<Record<FindingStatus, number>>;
+  sources: { source: string; count: number }[];
+}
+export interface Sighting { id: number; source: string; context: string; url: string | null; status: FindingStatus; last_seen: string; seen: number }
+export interface CollectorConfig {
+  feeds_enabled: boolean; ct_enabled: boolean; dnstwist_enabled: boolean; telegram_enabled: boolean;
+  brands: string[]; keywords: string[]; channels: string[];
+}
+export interface CollectorSourceState {
+  last_run: string | null; last_ok: string | null; sent: number; error: string | null; running: boolean;
+  found?: number; kept?: number; checked?: number;
+}
+export interface CollectorSettings {
+  config: CollectorConfig; service_up: boolean;
+  health: { sources: Record<'feeds' | 'ct' | 'dnstwist' | 'telegram', CollectorSourceState>; certstream: boolean; urlhaus: boolean; phishtank: boolean } | null;
 }

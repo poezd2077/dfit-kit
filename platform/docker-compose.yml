@@ -102,6 +102,29 @@ services:
       OSINT_BRAVE_API_KEY: ${OSINT_BRAVE_API_KEY:-}
       OSINT_DEFAULT_REGION: ${OSINT_DEFAULT_REGION:-KZ}
 
+  collector:
+    profiles: ["app"]
+    build: services/collector
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8106
+      SERVICE_URL: http://collector:8106
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+      COLLECTOR_CERTSTREAM_URL: ${COLLECTOR_CERTSTREAM_URL_DOCKER:-}
+      COLLECTOR_URLHAUS_KEY: ${COLLECTOR_URLHAUS_KEY:-}
+      COLLECTOR_PHISHTANK_KEY: ${COLLECTOR_PHISHTANK_KEY:-}
+
+  # Поток новых сертификатов для Collector Service (./run.sh certstream). Читает журналы
+  # Certificate Transparency — это постоянный входящий трафик.
+  certstream:
+    profiles: ["certstream"]
+    image: docker.io/0rickyy0/certstream-server-go@sha256:8938600fa61acb807c56bce05229216c3101a65e9aa976082996f40c3b56a633
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CERTSTREAM_PORT:-8091}:8080"
+
   # Свой поисковик для поиска упоминаний номеров. Слушает только этот компьютер.
   searxng:
     profiles: ["searxng"]

@@ -8,6 +8,7 @@ import { useToast } from '../toast';
 import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
 import { PhoneOsintPanel } from '../PhoneOsint';
+import { sourceLabel } from './Findings';
 import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
@@ -100,6 +101,19 @@ export function IndicatorPage() {
                   <p className="note">{t('an.checkHint')}</p>
                 </>
               )}
+            </Panel>
+          )}
+          {!!d.sightings?.length && (
+            <Panel title={t('find.sightings')} right={d.sightings.length} flush={false}>
+              <ul className="mentions">
+                {d.sightings.map((s) => (
+                  <li key={s.id}>
+                    <b>{sourceLabel(t, s.source)}</b> <span className="dim mono">· {s.last_seen} UTC · {t('find.seen', { n: s.seen })}</span>
+                    {s.url && <> · <a href={s.url} target="_blank" rel="noopener noreferrer nofollow">{t('find.open')}</a></>}
+                    {s.context && <div className="note">{s.context}</div>}
+                  </li>
+                ))}
+              </ul>
             </Panel>
           )}
           {type === 'phone' && <PhoneOsintPanel value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
