@@ -1,16 +1,20 @@
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { get } from '../api';
+import { download, get } from '../api';
+import { useAuth } from '../auth';
+import { useToast } from '../toast';
 import GraphView from '../GraphView';
 import type { NetworkDetail } from '../types';
 import { ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
-import { incidentPath, networkColor, percent } from '../util';
+import { incidentPath, isStaff, networkColor, percent } from '../util';
 
 export default function NetworkPage() {
   const { id = '' } = useParams();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const toast = useToast();
   const { data, error } = useQuery({ queryKey: ['network', id], queryFn: () => get<NetworkDetail>('/networks/' + id) });
   if (error) return <ErrorPanel error={error} />;
   if (!data) return <Loading />;
@@ -23,6 +27,11 @@ export default function NetworkPage() {
         <h1 className="wrap"><span className="net-dot" style={{ background: networkColor(net.id) }} />{net.title}</h1>
         <span className="tag hit">{t('net.incidents')}: {net.incidents}</span>
         <span className="tag open">{t('net.open')}: {net.open}</span>
+        {isStaff(user?.role) && (
+          <span className="head-actions">
+            <button className="ghost" onClick={() => void download(`/networks/${id}/report.pdf`, `network-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>
+          </span>
+        )}
       </div>
       <p className="note" style={{ margin: '0 0 12px' }}>{scored ? t('net.byEngine') : t('net.byCore')}</p>
       <div className="grid g2">

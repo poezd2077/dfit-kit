@@ -2,7 +2,7 @@
 import { Component, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import type { CaseInput, IncidentStatus, IndicatorInput, IndicatorType, RequestStatus, ServiceStatus } from './types';
+import type { CaseInput, IncidentStatus, IndicatorInput, IndicatorType, Priority, RequestStatus, ServiceStatus } from './types';
 import { INDICATOR_TYPES, indicatorPath } from './util';
 
 export function Panel({ title, right, flush = true, children }: { title: ReactNode; right?: ReactNode; flush?: boolean; children: ReactNode }) {
@@ -48,6 +48,10 @@ export function RequestTag({ status }: { status: RequestStatus }) {
 export function ServiceTag({ status }: { status: ServiceStatus }) {
   const { t } = useTranslation();
   return <span className={'tag ' + (status === 'unknown' ? '' : status)}>{t('svc.' + status)}</span>;
+}
+export function PriorityTag({ priority }: { priority: Priority }) {
+  const { t } = useTranslation();
+  return <span className={'tag prio-' + priority}>{t('prio.' + priority)}</span>;
 }
 export const LinksBadge = ({ n }: { n: number }) => (n ? <span className="tag hit">{n}</span> : <Dash />);
 

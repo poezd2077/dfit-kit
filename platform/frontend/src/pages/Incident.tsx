@@ -2,7 +2,8 @@ import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { del, get, patch, post } from '../api';
+import { del, download, get, patch, post } from '../api';
+import { CasePanel, MergeForm, Timeline } from '../CaseTools';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
 import type { GraphData, IncidentDetail, IndicatorType } from '../types';
@@ -29,7 +30,7 @@ export function IncidentPage() {
 
   if (detail.error) return <ErrorPanel error={detail.error} />;
   if (!detail.data) return <Loading />;
-  const { incident: inc, indicators, matches, matches_source: source, network } = detail.data;
+  const { incident: inc, indicators, matches, matches_source: source, network, timeline } = detail.data;
 
   const run = async (fn: () => Promise<unknown>) => {
     try { await fn(); await qc.invalidateQueries(); } catch (e) { toast.error(e); }
@@ -50,6 +51,14 @@ export function IncidentPage() {
       navigate('/incidents');
     });
   };
+  const comment = async (body: string) => {
+    try { await post(`/incidents/${id}/comments`, { body }); await qc.invalidateQueries(); } catch (e) { toast.error(e); throw e; }
+  };
+  const merge = (into: number) => void run(async () => {
+    await post(`/incidents/${id}/merge`, { into });
+    toast.show(t('cases.merged', { id, into }));
+    navigate(incidentPath(into));
+  });
   const nodeId = incidentNodeId(id);
 
   return (
@@ -60,9 +69,11 @@ export function IncidentPage() {
         <StatusTag status={inc.status} />
         <span className="dim mono">{inc.created_at} UTC · {inc.created_by}</span>
         {inc.request_id != null && <Link className="tag" to="/requests">{t('inc.byRequest', { id: inc.request_id })}</Link>}
+        {inc.merged_into != null && <Link className="tag" to={incidentPath(inc.merged_into)}>{t('cases.mergedInto', { id: inc.merged_into })}</Link>}
         {network && <Link className="tag hit" to={networkPath(network.id)}>{t('net.inNetwork', { id: network.id, n: network.incidents })}</Link>}
         {staff && (
           <span className="head-actions">
+            <button className="ghost" onClick={() => void download(`/incidents/${id}/report.pdf`, `incident-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>
             <button className="ghost" onClick={() => { setTitle(inc.title); setDescription(inc.description); setEditing(true); }}>{t('common.edit')}</button>
             <button className="ghost" onClick={() => void run(() => patch('/incidents/' + id, { status: inc.status === 'open' ? 'closed' : 'open' }))}>
               {inc.status === 'open' ? t('inc.close') : t('inc.reopen')}
@@ -89,6 +100,7 @@ export function IncidentPage() {
               <div className="wrap pre">{inc.description || <span className="dim">{t('common.noDescription')}</span>}</div>
             )}
           </Panel>
+          <CasePanel key={inc.id + inc.tags.join()} inc={inc} staff={staff} onPatch={(body) => void run(() => patch('/incidents/' + id, body))} />
           <Panel title={t('inc.indicators')} right={indicators.length}>
             {indicators.length ? (
               <Table heads={staff ? [t('common.typeCol'), t('common.value'), 'SHA-256', ''] : [t('common.typeCol'), t('common.value'), 'SHA-256']}>
@@ -146,6 +158,8 @@ export function IncidentPage() {
               ? <Suspense fallback={<div className="viz small"><Loading /></div>}><GraphView key={id} data={around(graph.data, nodeId, 3)} size="small" focus={nodeId} /></Suspense>
               : <div className="viz small"><Loading /></div>}
           </Panel>
+          <Timeline events={timeline} staff={staff} onComment={comment} />
+          {staff && inc.merged_into == null && <MergeForm id={inc.id} onMerge={merge} />}
         </div>
       </div>
     </div>

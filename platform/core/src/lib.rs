@@ -2,6 +2,8 @@
 //! инциденты, заявки, реестр сервисов и журнал действий.
 //! База PostgreSQL принадлежит только ядру.
 
+pub mod report;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +28,10 @@ use tower_http::services::ServeDir;
 use tower_http::timeout::TimeoutLayer;
 
 const SESSION_DAYS: i64 = 7;
-const MAX_BODY: usize = 64 * 1024;
+/// Предел тела запроса. Обычные запросы малы; запас нужен для импорта CSV.
+const MAX_BODY: usize = 1024 * 1024;
+const PRIORITIES: [&str; 4] = ["low", "normal", "high", "critical"];
+const MAX_IMPORT_ROWS: usize = 1000;
 /// Сколько чужих индикаторов ядро отправляет в Search Service за один запрос.
 const MAX_CANDIDATES: i64 = 5000;
 /// Сколько связей «инцидент — индикатор» отдаём визуализатору.
@@ -253,6 +258,69 @@ async fn audit(c: &mut PgConnection, user_id: Option<i64>, action: &str, details
     if let Err(e) = res {
         eprintln!("[audit] {e}");
     }
+}
+
+/// Запись в ленту инцидента.
+async fn event(c: &mut PgConnection, incident_id: i64, user_id: Option<i64>, kind: &str, body: &str) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO incident_events (incident_id, user_id, kind, body) VALUES ($1, $2, $3, $4)")
+        .bind(incident_id)
+        .bind(user_id)
+        .bind(kind)
+        .bind(body)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
+/// Уведомление пользователю. Самому себе о своих же действиях не шлём.
+async fn notify(c: &mut PgConnection, to: Option<i64>, actor: i64, text: &str, incident_id: Option<i64>) -> Result<(), ApiError> {
+    let Some(to) = to.filter(|u| *u != actor) else { return Ok(()) };
+    sqlx::query("INSERT INTO notifications (user_id, text, incident_id) VALUES ($1, $2, $3)")
+        .bind(to)
+        .bind(text)
+        .bind(incident_id)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
+/// Теги: без пробелов по краям, в нижнем регистре, без повторов, не длиннее 30 символов.
+fn clean_tags(tags: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim().trim_start_matches('#').to_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        if t.chars().count() > 30 {
+            return Err(ApiError::bad("Тег: не длиннее 30 символов"));
+        }
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    if out.len() > 10 {
+        return Err(ApiError::bad("Не больше 10 тегов"));
+    }
+    Ok(out)
+}
+
+fn valid_date(d: &str) -> bool {
+    let p: Vec<&str> = d.split('-').collect();
+    p.len() == 3
+        && p[0].len() == 4
+        && p.iter().all(|x| x.chars().all(|c| c.is_ascii_digit()))
+        && matches!(p[1].parse::<u32>(), Ok(1..=12))
+        && matches!(p[2].parse::<u32>(), Ok(1..=31))
+}
+
+/// Поле запроса, которое можно не прислать, прислать значение или прислать null (очистить).
+fn nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -587,14 +655,17 @@ struct IncidentIn {
 }
 
 async fn list_incidents(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
-    let rows: Vec<(i64, String, String, String, String, i64, i64)> = sqlx::query_as(&format!(
+    type Row = (i64, String, String, String, String, i64, i64, String, Option<String>, Option<String>, Vec<String>, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT i.id, i.title, i.status, {created}, u.username,
                 (SELECT COUNT(*) FROM indicators x WHERE x.incident_id = i.id),
                 (SELECT COUNT(DISTINCT b.incident_id) FROM indicators a
                    JOIN indicators b ON b.type = a.type AND b.value = a.value
                                     AND b.incident_id <> a.incident_id
-                  WHERE a.incident_id = i.id)
+                  WHERE a.incident_id = i.id),
+                i.priority, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, i.merged_into
          FROM incidents i JOIN users u ON u.id = i.created_by
+         LEFT JOIN users au ON au.id = i.assignee_id
          ORDER BY i.id DESC",
         created = ts("i.created_at")
     ))
@@ -602,10 +673,12 @@ async fn list_incidents(State(st): State<AppState>, _user: AuthUser) -> ApiResul
     .await?;
     let rows: Vec<Value> = rows
         .into_iter()
-        .map(|(id, title, status, created_at, created_by, indicators, matches)| {
+        .map(|(id, title, status, created_at, created_by, indicators, matches, priority, assignee, due_date, tags, merged_into)| {
             json!({
                 "id": id, "title": title, "status": status, "created_at": created_at,
                 "created_by": created_by, "indicator_count": indicators, "match_count": matches,
+                "priority": priority, "assignee": assignee, "due_date": due_date, "tags": tags,
+                "merged_into": merged_into,
             })
         })
         .collect();
@@ -639,6 +712,7 @@ async fn create_incident(
     for ((kind, value), hash) in items.iter().zip(&hashes) {
         insert_indicator(&mut tx, id, kind, value, hash).await?;
     }
+    event(&mut tx, id, Some(user.id), "created", "").await?;
     audit(&mut tx, Some(user.id), "incident.create", &format!("#{id} {title}")).await;
     tx.commit().await?;
     created(json!({ "success": true, "incident_id": id }))
@@ -683,21 +757,57 @@ async fn find_matches(db: &PgPool, id: i64) -> Result<Vec<Value>, ApiError> {
         .collect())
 }
 
-async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    let row: Option<(i64, String, String, String, String, String, Option<i64>)> = sqlx::query_as(&format!(
-        "SELECT i.id, i.title, i.description, i.status, {created}, u.username, i.request_id
-         FROM incidents i JOIN users u ON u.id = i.created_by WHERE i.id = $1",
+type IncidentRow = (
+    i64, String, String, String, String, String, Option<i64>,
+    String, Option<i64>, Option<String>, Option<String>, Vec<String>, Option<i64>,
+);
+
+/// Карточка инцидента и его лента (события и комментарии по порядку).
+async fn load_incident(db: &PgPool, id: i64) -> Result<(Value, Vec<Value>), ApiError> {
+    let row: Option<IncidentRow> = sqlx::query_as(&format!(
+        "SELECT i.id, i.title, i.description, i.status, {created}, u.username, i.request_id,
+                i.priority, i.assignee_id, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, i.merged_into
+         FROM incidents i JOIN users u ON u.id = i.created_by
+         LEFT JOIN users au ON au.id = i.assignee_id WHERE i.id = $1",
         created = ts("i.created_at")
     ))
     .bind(id)
-    .fetch_optional(&st.db)
+    .fetch_optional(db)
     .await?;
-    let (iid, title, description, status, created_at, created_by, request_id) =
+    let (iid, title, description, status, created_at, created_by, request_id, priority, assignee_id, assignee, due_date, tags, merged_into) =
         row.ok_or_else(|| ApiError::not_found("Инцидент"))?;
     let incident = json!({
         "id": iid, "title": title, "description": description, "status": status,
         "created_at": created_at, "created_by": created_by, "request_id": request_id,
+        "priority": priority,
+        "assignee": assignee.map(|name| json!({ "id": assignee_id, "username": name })),
+        "due_date": due_date, "tags": tags, "merged_into": merged_into,
     });
+    let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT e.id, e.kind, e.body, {created}, u.username
+         FROM incident_events e LEFT JOIN users u ON u.id = e.user_id
+         WHERE e.incident_id = $1 ORDER BY e.id",
+        created = ts("e.created_at")
+    ))
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    let timeline = rows
+        .into_iter()
+        .map(|(id, kind, body, created_at, user)| {
+            json!({ "id": id, "kind": kind, "body": body, "created_at": created_at, "user": user })
+        })
+        .collect();
+    Ok((incident, timeline))
+}
+
+async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+    ok(incident_view(&st, id).await?)
+}
+
+/// Всё об инциденте: карточка, индикаторы, возможные связи, сеть, лента.
+async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiError> {
+    let (incident, timeline) = load_incident(&st.db, id).await?;
 
     let rows: Vec<(i64, String, String, String)> =
         sqlx::query_as("SELECT id, type, value, hash FROM indicators WHERE incident_id = $1 ORDER BY id")
@@ -732,7 +842,7 @@ async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Pat
             "indicators": indicators.iter().map(|i| json!({ "type": i["type"], "value": i["value"] })).collect::<Vec<_>>(),
             "candidates": candidates,
         });
-        if let Some(v) = call_service(&st, "search-service", "/search/matches", &body).await {
+        if let Some(v) = call_service(st, "search-service", "/search/matches", &body).await {
             if let Some(list) = v["matches"].as_array() {
                 // Названия инцидентов знает только ядро: добавляем их к ответу сервиса.
                 found = Some(
@@ -757,18 +867,19 @@ async fn get_incident(State(st): State<AppState>, _user: AuthUser, Path(id): Pat
         None => (find_matches(&st.db, id).await?, "core"),
     };
     // Сеть, в которую входит инцидент (если в ней больше одного инцидента).
-    let analysis = analysis(&st).await?;
+    let analysis = analysis(st).await?;
     let network = analysis.network_of.get(&id).and_then(|net| {
         let size = analysis.clusters.iter().find(|c| c.id == *net)?.incidents.len();
         (size > 1).then(|| json!({ "id": net, "incidents": size }))
     });
-    ok(json!({
+    Ok(json!({
         "success": true,
         "incident": incident,
         "indicators": indicators,
         "matches": matches,
         "matches_source": source,
         "network": network,
+        "timeline": timeline,
     }))
 }
 
@@ -777,9 +888,18 @@ struct IncidentPatch {
     title: Option<String>,
     description: Option<String>,
     status: Option<String>,
+    priority: Option<String>,
+    tags: Option<Vec<String>>,
+    /// null снимает назначение.
+    #[serde(default, deserialize_with = "nullable")]
+    assignee_id: Option<Option<i64>>,
+    /// «2026-12-31» или null, чтобы убрать срок.
+    #[serde(default, deserialize_with = "nullable")]
+    due_date: Option<Option<String>>,
 }
 
-/// Правка инцидента: название, описание, статус — любое сочетание.
+/// Правка инцидента: название, описание, статус, приоритет, теги, следователь, срок —
+/// любое сочетание. Каждое изменение попадает в ленту инцидента.
 async fn update_incident(
     State(st): State<AppState>,
     user: AuthUser,
@@ -798,11 +918,24 @@ async fn update_incident(
             return Err(ApiError::bad("Статус: open или closed"));
         }
     }
+    if let Some(pr) = p.priority.as_deref() {
+        if !PRIORITIES.contains(&pr) {
+            return Err(ApiError::bad(format!("Приоритет: {}", PRIORITIES.join(", "))));
+        }
+    }
+    if let Some(Some(d)) = &p.due_date {
+        if !valid_date(d) {
+            return Err(ApiError::bad("Срок: дата в виде ГГГГ-ММ-ДД"));
+        }
+    }
+    let tags = p.tags.as_deref().map(clean_tags).transpose()?;
+
     let mut tx = st.db.begin().await?;
     incident_exists(&mut tx, id).await?;
     let mut changed = Vec::new();
     if let Some(t) = title {
         sqlx::query("UPDATE incidents SET title = $1 WHERE id = $2").bind(t).bind(id).execute(&mut *tx).await?;
+        event(&mut tx, id, Some(user.id), "title", t).await?;
         changed.push("название".to_string());
     }
     if let Some(d) = p.description.as_deref() {
@@ -811,16 +944,581 @@ async fn update_incident(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        event(&mut tx, id, Some(user.id), "description", "").await?;
         changed.push("описание".to_string());
     }
     if let Some(s) = p.status.as_deref() {
-        sqlx::query("UPDATE incidents SET status = $1 WHERE id = $2").bind(s).bind(id).execute(&mut *tx).await?;
-        changed.push(format!("статус -> {s}"));
+        let n = sqlx::query("UPDATE incidents SET status = $1 WHERE id = $2 AND status <> $1")
+            .bind(s)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n > 0 {
+            event(&mut tx, id, Some(user.id), "status", s).await?;
+            changed.push(format!("статус -> {s}"));
+        }
+    }
+    if let Some(pr) = p.priority.as_deref() {
+        let n = sqlx::query("UPDATE incidents SET priority = $1 WHERE id = $2 AND priority <> $1")
+            .bind(pr)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n > 0 {
+            event(&mut tx, id, Some(user.id), "priority", pr).await?;
+            changed.push(format!("приоритет -> {pr}"));
+        }
+    }
+    if let Some(tags) = &tags {
+        sqlx::query("UPDATE incidents SET tags = $1 WHERE id = $2").bind(tags).bind(id).execute(&mut *tx).await?;
+        event(&mut tx, id, Some(user.id), "tags", &tags.join(", ")).await?;
+        changed.push("теги".to_string());
+    }
+    if let Some(due) = &p.due_date {
+        sqlx::query("UPDATE incidents SET due_date = $1::date WHERE id = $2")
+            .bind(due.as_deref())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        event(&mut tx, id, Some(user.id), "due_date", due.as_deref().unwrap_or("")).await?;
+        changed.push("срок".to_string());
+    }
+    if let Some(assignee) = p.assignee_id {
+        let name: Option<String> = match assignee {
+            Some(uid) => {
+                // Вести инцидент может только следователь или администратор.
+                let found: Option<String> = sqlx::query_scalar(
+                    "SELECT username FROM users WHERE id = $1 AND role IN ('admin', 'investigator')",
+                )
+                .bind(uid)
+                .fetch_optional(&mut *tx)
+                .await?;
+                Some(found.ok_or_else(|| ApiError::bad("Назначить можно только следователя или администратора"))?)
+            }
+            None => None,
+        };
+        sqlx::query("UPDATE incidents SET assignee_id = $1 WHERE id = $2").bind(assignee).bind(id).execute(&mut *tx).await?;
+        event(&mut tx, id, Some(user.id), "assignee", name.as_deref().unwrap_or("")).await?;
+        notify(&mut tx, assignee, user.id, &format!("Вам назначен инцидент #{id}"), Some(id)).await?;
+        changed.push(format!("следователь -> {}", name.as_deref().unwrap_or("никто")));
     }
     if !changed.is_empty() {
         audit(&mut tx, Some(user.id), "incident.update", &format!("#{id}: {}", changed.join(", "))).await;
     }
     tx.commit().await?;
+    ok(json!({ "success": true }))
+}
+
+#[derive(Deserialize)]
+struct CommentIn {
+    body: String,
+}
+
+async fn add_comment(
+    State(st): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    ApiJson(c): ApiJson<CommentIn>,
+) -> ApiResult {
+    user.require_staff()?;
+    let body = c.body.trim();
+    if body.is_empty() || body.chars().count() > 5000 {
+        return Err(ApiError::bad("Комментарий: от 1 до 5000 символов"));
+    }
+    let mut tx = st.db.begin().await?;
+    let row: Option<(Option<i64>, i64)> = sqlx::query_as("SELECT assignee_id, created_by FROM incidents WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let (assignee, creator) = row.ok_or_else(|| ApiError::not_found("Инцидент"))?;
+    event(&mut tx, id, Some(user.id), "comment", body).await?;
+    // О комментарии узнаёт тот, кто ведёт инцидент; если никто не ведёт — тот, кто его завёл.
+    let text = format!("{} оставил комментарий к инциденту #{id}", user.username);
+    notify(&mut tx, assignee.or(Some(creator)), user.id, &text, Some(id)).await?;
+    tx.commit().await?;
+    created(json!({ "success": true }))
+}
+
+#[derive(Deserialize)]
+struct MergeIn {
+    into: i64,
+}
+
+/// Объединение дублей: индикаторы переезжают в основной инцидент, а этот
+/// закрывается с пометкой, куда он влит.
+async fn merge_incident(
+    State(st): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    ApiJson(m): ApiJson<MergeIn>,
+) -> ApiResult {
+    user.require_staff()?;
+    if m.into == id {
+        return Err(ApiError::bad("Нельзя объединить инцидент с самим собой"));
+    }
+    let mut tx = st.db.begin().await?;
+    incident_exists(&mut tx, id).await?;
+    let target: Option<Option<i64>> = sqlx::query_scalar("SELECT merged_into FROM incidents WHERE id = $1")
+        .bind(m.into)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match target {
+        None => return Err(ApiError::not_found("Основной инцидент")),
+        Some(Some(_)) => return Err(ApiError::bad("Основной инцидент сам влит в другой")),
+        Some(None) => {}
+    }
+    let already: Option<i64> = sqlx::query_scalar("SELECT merged_into FROM incidents WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if already.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "conflict", "Инцидент уже объединён с другим"));
+    }
+    let moved = sqlx::query(
+        "INSERT INTO indicators (incident_id, type, value, hash)
+         SELECT $1, type, value, hash FROM indicators WHERE incident_id = $2
+         ON CONFLICT (incident_id, type, value) DO NOTHING",
+    )
+    .bind(m.into)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("DELETE FROM indicators WHERE incident_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE incidents SET status = 'closed', merged_into = $1 WHERE id = $2")
+        .bind(m.into)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    event(&mut tx, id, Some(user.id), "merged_into", &m.into.to_string()).await?;
+    event(&mut tx, m.into, Some(user.id), "merged_from", &id.to_string()).await?;
+    audit(&mut tx, Some(user.id), "incident.merge", &format!("#{id} -> #{}", m.into)).await;
+    tx.commit().await?;
+    ok(json!({ "success": true, "into": m.into, "indicators_moved": moved }))
+}
+
+/// Кого можно назначить на инцидент: следователи и администраторы.
+async fn list_staff(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_staff()?;
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, username, role FROM users WHERE role IN ('admin', 'investigator') ORDER BY username")
+            .fetch_all(&st.db)
+            .await?;
+    let staff: Vec<Value> = rows.into_iter().map(|(id, username, role)| json!({ "id": id, "username": username, "role": role })).collect();
+    ok(json!({ "success": true, "staff": staff }))
+}
+
+// ---------- выгрузка и загрузка CSV ----------
+
+/// Поле CSV: в кавычках, если внутри есть разделитель, кавычка или перевод строки.
+fn csv_field(v: &str) -> String {
+    if v.contains([',', '"', '\n', '\r', ';']) {
+        format!("\"{}\"", v.replace('"', "\"\""))
+    } else {
+        v.to_string()
+    }
+}
+
+/// Разбор CSV: запятая как разделитель, кавычки и переводы строк внутри кавычек.
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '"' if chars.peek() == Some(&'"') => {
+                    field.push('"');
+                    chars.next();
+                }
+                '"' => quoted = false,
+                _ => field.push(c),
+            }
+        } else {
+            match c {
+                '"' => quoted = true,
+                ',' => row.push(std::mem::take(&mut field)),
+                '\r' => {}
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if row.iter().any(|f| !f.trim().is_empty()) {
+                        rows.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                }
+                _ => field.push(c),
+            }
+        }
+    }
+    row.push(field);
+    if row.iter().any(|f| !f.trim().is_empty()) {
+        rows.push(row);
+    }
+    rows
+}
+
+fn file_response(content_type: &'static str, name: &str, body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn export_incidents(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    user.require_staff()?;
+    type Row = (i64, String, String, String, String, Option<String>, Option<String>, Vec<String>, String, String, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT i.id, i.title, i.description, i.status, i.priority, au.username, to_char(i.due_date, 'YYYY-MM-DD'),
+                i.tags, {created}, u.username,
+                (SELECT string_agg(x.type || ':' || x.value, '; ' ORDER BY x.id) FROM indicators x WHERE x.incident_id = i.id)
+         FROM incidents i JOIN users u ON u.id = i.created_by
+         LEFT JOIN users au ON au.id = i.assignee_id ORDER BY i.id",
+        created = ts("i.created_at")
+    ))
+    .fetch_all(&st.db)
+    .await?;
+    // BOM в начале, чтобы Excel открыл кириллицу правильно.
+    let mut out = String::from("\u{feff}id,title,description,status,priority,assignee,due_date,tags,created_at,created_by,indicators\n");
+    for (id, title, description, status, priority, assignee, due, tags, created_at, created_by, indicators) in &rows {
+        let cells = [
+            id.to_string(), title.clone(), description.clone(), status.clone(), priority.clone(),
+            assignee.clone().unwrap_or_default(), due.clone().unwrap_or_default(), tags.join("; "),
+            created_at.clone(), created_by.clone(), indicators.clone().unwrap_or_default(),
+        ];
+        out.push_str(&cells.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(","));
+        out.push('\n');
+    }
+    let mut db = st.db.acquire().await?;
+    audit(&mut db, Some(user.id), "incident.export", &format!("{} строк", rows.len())).await;
+    Ok(file_response("text/csv; charset=utf-8", "incidents.csv", out.into_bytes()))
+}
+
+/// Загрузка инцидентов из CSV. Столбцы: title (обязателен), description, indicators
+/// («phone:+7…; domain:site.kz»), priority, tags («банк; звонок»). Строка с ошибкой
+/// пропускается, остальные загружаются.
+async fn import_incidents(State(st): State<AppState>, user: AuthUser, body: String) -> ApiResult {
+    user.require_staff()?;
+    let rows = parse_csv(&body);
+    let Some(head) = rows.first() else {
+        return Err(ApiError::bad("Файл пуст"));
+    };
+    let col = |name: &str| head.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let Some(c_title) = col("title") else {
+        return Err(ApiError::bad("В первой строке нужен столбец title"));
+    };
+    let (c_descr, c_ind, c_prio, c_tags) = (col("description"), col("indicators"), col("priority"), col("tags"));
+    if rows.len() - 1 > MAX_IMPORT_ROWS {
+        return Err(ApiError::bad(format!("Не больше {MAX_IMPORT_ROWS} строк за раз")));
+    }
+    let cell = |row: &[String], c: Option<usize>| c.and_then(|i| row.get(i)).map(|v| v.trim().to_string()).unwrap_or_default();
+
+    let mut created_ids = Vec::new();
+    let mut errors = Vec::new();
+    for (n, row) in rows.iter().enumerate().skip(1) {
+        let line = n + 1;
+        let title = cell(row, Some(c_title));
+        let parsed: Result<_, ApiError> = (|| {
+            if title.is_empty() || title.chars().count() > 200 {
+                return Err(ApiError::bad("Название: от 1 до 200 символов"));
+            }
+            let priority = match cell(row, c_prio).to_lowercase().as_str() {
+                "" => "normal".to_string(),
+                p if PRIORITIES.contains(&p) => p.to_string(),
+                p => return Err(ApiError::bad(format!("Неизвестный приоритет «{p}»"))),
+            };
+            let tags = clean_tags(&cell(row, c_tags).split([';', '|']).map(String::from).collect::<Vec<_>>())?;
+            let mut inds = Vec::new();
+            for part in cell(row, c_ind).split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                let (kind, value) = part
+                    .split_once(':')
+                    .ok_or_else(|| ApiError::bad(format!("Индикатор «{part}»: нужен вид тип:значение")))?;
+                inds.push(IndicatorIn { kind: kind.trim().to_lowercase(), value: value.trim().to_string() });
+            }
+            Ok((priority, tags, prepare(&inds)?))
+        })();
+        let (priority, tags, items) = match parsed {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(json!({ "line": line, "message": e.message }));
+                continue;
+            }
+        };
+        let hashes = hash_indicators(&st, &items).await;
+        let mut tx = st.db.begin().await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO incidents (title, description, created_by, priority, tags) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(&title)
+        .bind(cell(row, c_descr))
+        .bind(user.id)
+        .bind(&priority)
+        .bind(&tags)
+        .fetch_one(&mut *tx)
+        .await?;
+        for ((kind, value), hash) in items.iter().zip(&hashes) {
+            insert_indicator(&mut tx, id, kind, value, hash).await?;
+        }
+        event(&mut tx, id, Some(user.id), "created", "загружен из CSV").await?;
+        tx.commit().await?;
+        created_ids.push(id);
+    }
+    let mut db = st.db.acquire().await?;
+    audit(&mut db, Some(user.id), "incident.import", &format!("создано {}, ошибок {}", created_ids.len(), errors.len())).await;
+    ok(json!({ "success": true, "created": created_ids.len(), "ids": created_ids, "errors": errors }))
+}
+
+// ---------- PDF-отчёты ----------
+
+fn status_ru(s: &str) -> &str {
+    match s { "open" => "открыт", "closed" => "закрыт", other => other }
+}
+fn priority_ru(p: &str) -> &str {
+    match p { "low" => "низкий", "normal" => "обычный", "high" => "высокий", "critical" => "критический", other => other }
+}
+fn reason_ru(r: &str) -> &str {
+    match r { "exact" => "точное совпадение", "similar_domain" => "похожий домен", "same_host" => "тот же сайт", other => other }
+}
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+/// Событие ленты словами.
+fn event_ru(kind: &str, body: &str) -> String {
+    match kind {
+        "created" if body.is_empty() => "Инцидент создан".into(),
+        "created" => format!("Инцидент создан ({body})"),
+        "comment" => format!("Комментарий: {body}"),
+        "status" => format!("Статус: {}", status_ru(body)),
+        "priority" => format!("Приоритет: {}", priority_ru(body)),
+        "assignee" if body.is_empty() => "Следователь снят".into(),
+        "assignee" => format!("Назначен следователь: {body}"),
+        "due_date" if body.is_empty() => "Срок убран".into(),
+        "due_date" => format!("Срок: {body}"),
+        "tags" => format!("Теги: {}", if body.is_empty() { "нет" } else { body }),
+        "title" => format!("Название изменено: {body}"),
+        "description" => "Описание изменено".into(),
+        "indicator_added" => format!("Добавлен индикатор: {body}"),
+        "indicator_removed" => "Индикатор убран".into(),
+        "merged_into" => format!("Влит в инцидент #{body}"),
+        "merged_from" => format!("В него влит инцидент #{body}"),
+        other => format!("{other} {body}"),
+    }
+}
+
+const REPORT_NOTE: &str = "Связь между инцидентами — это совпадение признаков, а не доказательство. Вывод делает следователь.";
+
+async fn render_report(st: &AppState, user: &AuthUser, report: report::Report, name: String, what: &str) -> ApiResult {
+    // Сборка PDF грузит процессор: уводим её с потоков, которые принимают запросы.
+    let pdf = tokio::task::spawn_blocking(move || report::render(&report))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Не удалось собрать PDF"))?;
+    let mut db = st.db.acquire().await?;
+    audit(&mut db, Some(user.id), "report.pdf", what).await;
+    Ok(file_response("application/pdf", &name, pdf))
+}
+
+async fn report_stamp(st: &AppState, user: &AuthUser) -> Result<String, ApiError> {
+    let now: String = sqlx::query_scalar(&format!("SELECT {}", ts("now()"))).fetch_one(&st.db).await?;
+    Ok(format!("Threat Intelligence Platform · отчёт от {now} UTC · сформировал {}", user.username))
+}
+
+async fn incident_report(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+    user.require_staff()?;
+    let v = incident_view(&st, id).await?;
+    let inc = &v["incident"];
+    let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+    let mut facts = vec![
+        ("Статус".to_string(), status_ru(&text(&inc["status"])).to_string()),
+        ("Приоритет".to_string(), priority_ru(&text(&inc["priority"])).to_string()),
+        ("Следователь".to_string(), inc["assignee"]["username"].as_str().unwrap_or("не назначен").to_string()),
+        ("Срок".to_string(), inc["due_date"].as_str().unwrap_or("не задан").to_string()),
+        ("Создан".to_string(), format!("{} UTC, {}", text(&inc["created_at"]), text(&inc["created_by"]))),
+    ];
+    let tags: Vec<String> = inc["tags"].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+    if !tags.is_empty() {
+        facts.push(("Теги".to_string(), tags.join(", ")));
+    }
+    if let Some(net) = v["network"]["id"].as_i64() {
+        facts.push(("Сеть".to_string(), format!("#{net}, инцидентов в сети: {}", v["network"]["incidents"])));
+    }
+    if let Some(r) = inc["request_id"].as_i64() {
+        facts.push(("Основание".to_string(), format!("заявка #{r}")));
+    }
+
+    let mut indicators = vec![vec!["Тип".to_string(), "Значение".to_string(), "Отпечаток SHA-256".to_string()]];
+    indicators.extend(list("indicators").iter().map(|i| vec![text(&i["type"]), text(&i["value"]), text(&i["sha256"])]));
+    let mut matches = vec![vec!["Инцидент".to_string(), "Уверенность".to_string(), "Общие признаки".to_string()]];
+    matches.extend(list("matches").iter().map(|m| {
+        let shared: Vec<String> = m["shared"]
+            .as_array()
+            .map(|a| a.iter().map(|s| format!("{}: {}", reason_ru(&text(&s["reason"])), text(&s["value"]))).collect())
+            .unwrap_or_default();
+        vec![
+            format!("#{} {}", m["incident_id"], text(&m["title"])),
+            format!("{}%", (m["confidence"].as_f64().unwrap_or(0.0) * 100.0).round()),
+            shared.join("; "),
+        ]
+    }));
+    let mut timeline = vec![vec!["Время (UTC)".to_string(), "Кто".to_string(), "Событие".to_string()]];
+    timeline.extend(list("timeline").iter().map(|e| {
+        vec![text(&e["created_at"]), e["user"].as_str().unwrap_or("—").to_string(), event_ru(&text(&e["kind"]), &text(&e["body"]))]
+    }));
+
+    let description = text(&inc["description"]);
+    let found = matches.len() - 1;
+    // В отчёт идут самые уверенные связи: длинный список остаётся в платформе.
+    const MAX_REPORT_MATCHES: usize = 30;
+    matches.truncate(MAX_REPORT_MATCHES + 1);
+    let matches_note = if found == 0 {
+        "Совпадений с другими инцидентами нет.".to_string()
+    } else if found > MAX_REPORT_MATCHES {
+        format!("{REPORT_NOTE} Показаны первые {MAX_REPORT_MATCHES} из {found}; полный список — в платформе.")
+    } else {
+        REPORT_NOTE.to_string()
+    };
+    let report = report::Report {
+        title: format!("Инцидент #{id} · {}", text(&inc["title"])),
+        subtitle: report_stamp(&st, &user).await?,
+        facts,
+        sections: vec![
+            report::Section {
+                title: "Описание".into(),
+                note: if description.is_empty() { "Без описания.".into() } else { description },
+                widths: vec![],
+                rows: vec![],
+            },
+            report::Section {
+                title: format!("Индикаторы ({})", indicators.len() - 1),
+                note: if indicators.len() == 1 { "Индикаторов нет.".into() } else { String::new() },
+                widths: vec![2, 6, 7],
+                rows: indicators,
+            },
+            report::Section {
+                title: format!("Возможные связи ({found})"),
+                note: matches_note,
+                widths: vec![5, 3, 8],
+                rows: matches,
+            },
+            report::Section { title: "Лента событий".into(), note: String::new(), widths: vec![4, 3, 8], rows: timeline },
+        ],
+        footer: REPORT_NOTE.into(),
+    };
+    render_report(&st, &user, report, format!("incident-{id}.pdf"), &format!("инцидент #{id}")).await
+}
+
+async fn network_report(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
+    user.require_staff()?;
+    let analysis = analysis(&st).await?;
+    let cluster = analysis
+        .clusters
+        .iter()
+        .find(|c| c.id == id && c.incidents.len() > 1)
+        .ok_or_else(|| ApiError::not_found("Сеть"))?;
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT id, title, status, {created} FROM incidents WHERE id = ANY($1) ORDER BY id",
+        created = ts("created_at")
+    ))
+    .bind(&cluster.incidents)
+    .fetch_all(&st.db)
+    .await?;
+    let titles: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    let title = common_title(&titles);
+    let open = rows.iter().filter(|r| r.2 == "open").count();
+    let scored = analysis.source == "graph-service";
+
+    let mut indicators = vec![vec!["Тип".to_string(), "Значение".to_string(), "Инц.".to_string(), "Вес".to_string(), "Мост".to_string()]];
+    indicators.extend(cluster.indicators.iter().map(|i| {
+        vec![
+            text(&i["type"]),
+            text(&i["value"]),
+            i["degree"].to_string(),
+            if scored { format!("{}%", (i["betweenness"].as_f64().unwrap_or(0.0) * 100.0).round()) } else { "—".into() },
+            if i["bridge"] == true { "да".into() } else { String::new() },
+        ]
+    }));
+    let mut incidents = vec![vec!["№".to_string(), "Название".to_string(), "Статус".to_string(), "Создан (UTC)".to_string()]];
+    let all_incidents = rows.len();
+    const MAX_REPORT_INCIDENTS: usize = 60;
+    incidents.extend(rows.iter().take(MAX_REPORT_INCIDENTS).map(|(id, t, s, c)| vec![format!("#{id}"), t.clone(), status_ru(s).to_string(), c.clone()]));
+
+    let report = report::Report {
+        title: format!("Сеть #{id} · {title}"),
+        subtitle: report_stamp(&st, &user).await?,
+        facts: vec![
+            ("Инцидентов".to_string(), format!("{}, из них открыто {open}", rows.len())),
+            ("Индикаторов".to_string(), cluster.indicators.len().to_string()),
+            (
+                "Как найдена".to_string(),
+                if scored {
+                    "Graph Engine: сообщество в графе «инцидент — индикатор» (алгоритм Louvain)".to_string()
+                } else {
+                    "запасной расчёт ядра: всё, что связано общими индикаторами".to_string()
+                },
+            ),
+        ],
+        sections: vec![
+            report::Section {
+                title: "Индикаторы сети".into(),
+                note: "Инц. — в скольких инцидентах встречается. Вес — доля кратчайших цепочек сети, которые проходят через индикатор. Мост — индикатор встречается и в других сетях.".into(),
+                widths: vec![2, 7, 2, 2, 2],
+                rows: indicators,
+            },
+            report::Section {
+                title: format!("Инциденты сети ({all_incidents})"),
+                note: if all_incidents > MAX_REPORT_INCIDENTS {
+                    format!("Показаны первые {MAX_REPORT_INCIDENTS} из {all_incidents}; полный список — в платформе.")
+                } else {
+                    String::new()
+                },
+                widths: vec![2, 8, 3, 5],
+                rows: incidents,
+            },
+        ],
+        footer: REPORT_NOTE.into(),
+    };
+    render_report(&st, &user, report, format!("network-{id}.pdf"), &format!("сеть #{id}")).await
+}
+
+// ---------- уведомления ----------
+
+async fn list_notifications(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    let rows: Vec<(i64, String, Option<i64>, bool, String)> = sqlx::query_as(&format!(
+        "SELECT id, text, incident_id, read_at IS NOT NULL, {created}
+         FROM notifications WHERE user_id = $1 ORDER BY id DESC LIMIT 50",
+        created = ts("created_at")
+    ))
+    .bind(user.id)
+    .fetch_all(&st.db)
+    .await?;
+    let unread: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND read_at IS NULL")
+        .bind(user.id)
+        .fetch_one(&st.db)
+        .await?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, text, incident_id, read, created_at)| {
+            json!({ "id": id, "text": text, "incident_id": incident_id, "read": read, "created_at": created_at })
+        })
+        .collect();
+    ok(json!({ "success": true, "unread": unread, "items": items }))
+}
+
+async fn read_notifications(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    sqlx::query("UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL")
+        .bind(user.id)
+        .execute(&st.db)
+        .await?;
     ok(json!({ "success": true }))
 }
 
@@ -840,6 +1538,7 @@ async fn delete_indicator(
     if n == 0 {
         return Err(ApiError::not_found("Индикатор"));
     }
+    event(&mut db, id, Some(user.id), "indicator_removed", "").await?;
     audit(&mut db, Some(user.id), "indicator.delete", &format!("#{id}")).await;
     ok(json!({ "success": true }))
 }
@@ -868,6 +1567,7 @@ async fn add_indicator(
     let mut db = st.db.acquire().await?;
     incident_exists(&mut db, id).await?;
     insert_indicator(&mut db, id, &items[0].0, &items[0].1, &hashes[0]).await?;
+    event(&mut db, id, Some(user.id), "indicator_added", &items[0].1).await?;
     audit(&mut db, Some(user.id), "indicator.add", &format!("#{id} {}", ind.kind)).await;
     created(json!({ "success": true }))
 }
@@ -1107,12 +1807,12 @@ fn already_reviewed() -> ApiError {
 /// Следователь принимает заявку: из неё создаётся инцидент.
 async fn accept_request(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
     user.require_staff()?;
-    let row: Option<(String, String, String, String)> =
-        sqlx::query_as("SELECT title, description, indicators, status FROM requests WHERE id = $1")
+    let row: Option<(String, String, String, String, i64)> =
+        sqlx::query_as("SELECT title, description, indicators, status, created_by FROM requests WHERE id = $1")
             .bind(id)
             .fetch_optional(&st.db)
             .await?;
-    let (title, description, stored, status) = row.ok_or_else(|| ApiError::not_found("Заявка"))?;
+    let (title, description, stored, status, author) = row.ok_or_else(|| ApiError::not_found("Заявка"))?;
     if status != "pending" {
         return Err(already_reviewed());
     }
@@ -1151,6 +1851,8 @@ async fn accept_request(State(st): State<AppState>, user: AuthUser, Path(id): Pa
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    event(&mut tx, incident_id, Some(user.id), "created", &format!("по заявке #{id}")).await?;
+    notify(&mut tx, Some(author), user.id, &format!("Ваша заявка #{id} принята: создан инцидент #{incident_id}"), Some(incident_id)).await?;
     audit(&mut tx, Some(user.id), "request.accept", &format!("заявка #{id} -> инцидент #{incident_id}")).await;
     tx.commit().await?;
     ok(json!({ "success": true, "incident_id": incident_id }))
@@ -1173,13 +1875,11 @@ async fn reject_request(
         return Err(ApiError::bad("Комментарий: не длиннее 1000 символов"));
     }
     let mut db = st.db.acquire().await?;
-    let known: Option<i64> = sqlx::query_scalar("SELECT id FROM requests WHERE id = $1")
+    let author: Option<i64> = sqlx::query_scalar("SELECT created_by FROM requests WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *db)
         .await?;
-    if known.is_none() {
-        return Err(ApiError::not_found("Заявка"));
-    }
+    let author = author.ok_or_else(|| ApiError::not_found("Заявка"))?;
     let n = sqlx::query(
         "UPDATE requests SET status = 'rejected', reviewed_by = $1, reviewed_at = now(), comment = $2
          WHERE id = $3 AND status = 'pending'",
@@ -1193,6 +1893,7 @@ async fn reject_request(
     if n == 0 {
         return Err(already_reviewed());
     }
+    notify(&mut db, Some(author), user.id, &format!("Ваша заявка #{id} отклонена"), None).await?;
     audit(&mut db, Some(user.id), "request.reject", &format!("заявка #{id}")).await;
     ok(json!({ "success": true }))
 }
@@ -1771,6 +2472,15 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/incidents", get(list_incidents).post(create_incident))
         .route("/incidents/{id}", get(get_incident).patch(update_incident).delete(delete_incident))
         .route("/incidents/{id}/indicators/{indicator_id}", delete(delete_indicator))
+        .route("/incidents/{id}/comments", post(add_comment))
+        .route("/incidents/{id}/merge", post(merge_incident))
+        .route("/staff", get(list_staff))
+        .route("/incidents/{id}/report.pdf", get(incident_report))
+        .route("/networks/{id}/report.pdf", get(network_report))
+        .route("/export/incidents.csv", get(export_incidents))
+        .route("/import/incidents", post(import_incidents))
+        .route("/notifications", get(list_notifications))
+        .route("/notifications/read", post(read_notifications))
         .route("/requests", get(list_requests).post(create_request))
         .route("/requests/{id}/accept", post(accept_request))
         .route("/requests/{id}/reject", post(reject_request))

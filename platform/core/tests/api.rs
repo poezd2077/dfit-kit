@@ -553,3 +553,190 @@ async fn networks_and_paths_with_and_without_graph_engine() {
     assert_eq!(v["source"], "core");
     assert_eq!(v["networks"][0]["incidents"], 5);
 }
+
+/// Запрос с произвольным телом; возвращает статус, тип содержимого и сырые байты ответа.
+async fn call_raw(app: &Router, method: &str, path: &str, token: &str, content_type: &str, body: String) -> (StatusCode, String, Vec<u8>) {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", content_type)
+        .body(Body::from(body))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let kind = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, kind, bytes)
+}
+
+#[tokio::test]
+async fn case_fields_timeline_comments_and_notifications() {
+    let app = app().await;
+    let (admin, inv, citizen) = three_roles(&app).await;
+    let (s, _) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(json!({ "title": "Дело" }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    // Админ назначает следователя, ставит приоритет, срок и теги одним запросом.
+    let patch = json!({ "priority": "high", "tags": [" Банк ", "#звонок", "банк"], "due_date": "2026-12-31", "assignee_id": 2 });
+    let (s, _) = call(&app, "PATCH", "/api/v1/incidents/1", Some(&admin), Some(patch)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    assert_eq!(v["incident"]["priority"], "high");
+    assert_eq!(v["incident"]["tags"], json!(["банк", "звонок"]), "теги чистятся и не повторяются");
+    assert_eq!(v["incident"]["due_date"], "2026-12-31");
+    assert_eq!(v["incident"]["assignee"], json!({ "id": 2, "username": "sledovatel" }));
+    let kinds: Vec<&str> = v["timeline"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["created", "priority", "tags", "due_date", "assignee"]);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents", Some(&citizen), None).await;
+    assert_eq!((v["incidents"][0]["priority"].clone(), v["incidents"][0]["assignee"].clone()), (json!("high"), json!("sledovatel")));
+
+    // Неверные значения отклоняются, назначить обычного пользователя нельзя.
+    for bad in [json!({ "priority": "urgent" }), json!({ "due_date": "31.12.2026" }), json!({ "assignee_id": 3 }), json!({ "assignee_id": 99 })] {
+        let (s, _) = call(&app, "PATCH", "/api/v1/incidents/1", Some(&admin), Some(bad.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (s, _) = call(&app, "PATCH", "/api/v1/incidents/1", Some(&citizen), Some(json!({ "priority": "low" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Комментарий: только следователь и админ; тот, кто ведёт инцидент, получает уведомление.
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/1/comments", Some(&citizen), Some(json!({ "body": "я тоже" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/1/comments", Some(&admin), Some(json!({ "body": "  " }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/1/comments", Some(&admin), Some(json!({ "body": "Проверьте номер" }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    let last = v["timeline"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last["kind"].clone(), last["body"].clone(), last["user"].clone()), (json!("comment"), json!("Проверьте номер"), json!("admin")));
+
+    let (_, v) = call(&app, "GET", "/api/v1/notifications", Some(&inv), None).await;
+    assert_eq!(v["unread"], 2);
+    assert_eq!(v["items"][0]["text"], "admin оставил комментарий к инциденту #1");
+    assert_eq!(v["items"][1]["text"], "Вам назначен инцидент #1");
+    assert_eq!(v["items"][1]["incident_id"], 1);
+    // Свои действия уведомлений не создают; чужие уведомления не видны.
+    let (_, v) = call(&app, "GET", "/api/v1/notifications", Some(&admin), None).await;
+    assert_eq!(v["unread"], 0);
+    let (s, _) = call(&app, "POST", "/api/v1/notifications/read", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/notifications", Some(&inv), None).await;
+    assert_eq!((v["unread"].clone(), v["items"].as_array().unwrap().len()), (json!(0), 2));
+
+    // Снять назначение и срок можно, прислав null.
+    let (s, _) = call(&app, "PATCH", "/api/v1/incidents/1", Some(&inv), Some(json!({ "assignee_id": null, "due_date": null }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    assert_eq!((v["incident"]["assignee"].clone(), v["incident"]["due_date"].clone()), (Value::Null, Value::Null));
+
+    // Автор заявки узнаёт, что с ней стало.
+    for title in ["Первая", "Вторая"] {
+        call(&app, "POST", "/api/v1/requests", Some(&citizen), Some(json!({ "title": title }))).await;
+    }
+    call(&app, "POST", "/api/v1/requests/1/accept", Some(&inv), None).await;
+    call(&app, "POST", "/api/v1/requests/2/reject", Some(&inv), Some(json!({}))).await;
+    let (_, v) = call(&app, "GET", "/api/v1/notifications", Some(&citizen), None).await;
+    let texts: Vec<&str> = v["items"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["Ваша заявка #2 отклонена", "Ваша заявка #1 принята: создан инцидент #2"]);
+
+    let (s, v) = call(&app, "GET", "/api/v1/staff", Some(&inv), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["staff"].as_array().unwrap().len(), 2);
+    let (s, _) = call(&app, "GET", "/api/v1/staff", Some(&citizen), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn duplicates_are_merged_into_the_main_incident() {
+    let app = app().await;
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    let a = json!({ "title": "Основной", "indicators": [{ "type": "phone", "value": "+77001112233" }] });
+    let b = json!({ "title": "Дубль", "indicators": [{ "type": "phone", "value": "+77001112233" }, { "type": "domain", "value": "dup.test" }] });
+    for body in [a, b, json!({ "title": "Третий" })] {
+        call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    }
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/2/merge", Some(&citizen), Some(json!({ "into": 1 }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/2/merge", Some(&inv), Some(json!({ "into": 2 }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/2/merge", Some(&inv), Some(json!({ "into": 99 }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, v) = call(&app, "POST", "/api/v1/incidents/2/merge", Some(&inv), Some(json!({ "into": 1 }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["indicators_moved"], 1, "общий телефон уже был, переехал только домен");
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    let values: Vec<&str> = v["indicators"].as_array().unwrap().iter().map(|i| i["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["+77001112233", "dup.test"]);
+    assert_eq!(v["timeline"].as_array().unwrap().last().unwrap()["kind"], "merged_from");
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&inv), None).await;
+    assert_eq!((v["incident"]["status"].clone(), v["incident"]["merged_into"].clone()), (json!("closed"), json!(1)));
+    assert_eq!(v["indicators"].as_array().unwrap().len(), 0);
+
+    // Повторно объединить нельзя; нельзя и влить в уже влитый инцидент.
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/2/merge", Some(&inv), Some(json!({ "into": 3 }))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(&app, "POST", "/api/v1/incidents/3/merge", Some(&inv), Some(json!({ "into": 2 }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn csv_import_export_and_pdf_reports() {
+    let app = app().await;
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    let csv = "title,description,indicators,priority,tags\n\
+               Звонок из банка,Просили код,phone:8 700 111 22 33; domain:https://www.Bank-Fake.test/login,high,банк; звонок\n\
+               Плохой номер,,phone:12,,\n\
+               \"Письмо, с запятой\",\"Текст с \"\"кавычками\"\"\",email:Fraud@Mail.test,,\n\
+               Тот же номер,,phone:+7 700 111 22 33,critical,\n\
+               Неверный приоритет,,,срочно,\n";
+    let (s, _, _) = call_raw(&app, "POST", "/api/v1/import/incidents", &citizen, "text/csv", csv.into()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, body) = call_raw(&app, "POST", "/api/v1/import/incidents", &inv, "text/csv", csv.into()).await;
+    assert_eq!(s, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["created"], 3);
+    let lines: Vec<i64> = v["errors"].as_array().unwrap().iter().map(|e| e["line"].as_i64().unwrap()).collect();
+    assert_eq!(lines, [3, 6], "номера строк считаются с шапкой");
+
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    assert_eq!((v["incident"]["priority"].clone(), v["incident"]["tags"].clone()), (json!("high"), json!(["банк", "звонок"])));
+    let values: Vec<&str> = v["indicators"].as_array().unwrap().iter().map(|i| i["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["+77001112233", "bank-fake.test"], "индикаторы нормализуются как обычно");
+    assert_eq!(v["matches"][0]["incident_id"], 3);
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/2", Some(&inv), None).await;
+    assert_eq!((v["incident"]["title"].clone(), v["incident"]["description"].clone()), (json!("Письмо, с запятой"), json!("Текст с \"кавычками\"")));
+
+    let (s, _, _) = call_raw(&app, "POST", "/api/v1/import/incidents", &inv, "text/csv", "name,phone\nx,y\n".into()).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Выгрузка читается обратно тем же разбором.
+    let (s, kind, body) = call_raw(&app, "GET", "/api/v1/export/incidents.csv", &inv, "text/plain", String::new()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(kind.starts_with("text/csv"));
+    let text = String::from_utf8(body).unwrap();
+    assert!(text.starts_with('\u{feff}'), "нужен BOM для Excel");
+    let rows = tip_core::parse_csv(&text);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][0], "id");
+    assert_eq!(rows[2][1], "Письмо, с запятой");
+    assert_eq!(rows[2][2], "Текст с \"кавычками\"");
+    assert_eq!(rows[1][10], "phone:+77001112233; domain:bank-fake.test");
+    let (s, _, _) = call_raw(&app, "GET", "/api/v1/export/incidents.csv", &citizen, "text/plain", String::new()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // PDF по инциденту и по сети (инциденты 1 и 3 делят номер).
+    call(&app, "POST", "/api/v1/incidents/1/comments", Some(&inv), Some(json!({ "body": "Қазақша түсініктеме" }))).await;
+    let (s, kind, pdf) = call_raw(&app, "GET", "/api/v1/incidents/1/report.pdf", &inv, "text/plain", String::new()).await;
+    assert_eq!((s, kind.as_str()), (StatusCode::OK, "application/pdf"));
+    assert!(pdf.starts_with(b"%PDF") && pdf.len() > 20_000, "размер {}", pdf.len());
+    let (s, kind, pdf) = call_raw(&app, "GET", "/api/v1/networks/1/report.pdf", &inv, "text/plain", String::new()).await;
+    assert_eq!((s, kind.as_str()), (StatusCode::OK, "application/pdf"));
+    assert!(pdf.starts_with(b"%PDF"));
+    let (s, _, _) = call_raw(&app, "GET", "/api/v1/incidents/1/report.pdf", &citizen, "text/plain", String::new()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = call_raw(&app, "GET", "/api/v1/incidents/99/report.pdf", &inv, "text/plain", String::new()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = call_raw(&app, "GET", "/api/v1/networks/2/report.pdf", &inv, "text/plain", String::new()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "одиночный инцидент — не сеть");
+}

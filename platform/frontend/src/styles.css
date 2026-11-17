@@ -209,3 +209,32 @@ button:disabled { opacity: .4; cursor: default; }
 .weight .bar { margin: 0; }
 .path-form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 .path-form > div { flex: 1; min-width: 110px; }
+
+/* ведение случаев */
+.tag.prio-low { color: var(--faint); }
+.tag.prio-high { color: var(--warn); border-color: var(--warn); }
+.tag.prio-critical { color: #000; background: var(--bad); border-color: var(--bad); }
+.tag.overdue { color: var(--bad); border-color: var(--bad); }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.fields label { margin: 0 0 4px; }
+.fields .full { grid-column: 1 / -1; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+.facts dt { font: 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); padding-top: 3px; }
+.facts dd { margin: 0; }
+.timeline { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+.timeline li { padding: 8px 12px; border-bottom: 1px solid #16161a; }
+.timeline li:last-child { border-bottom: 0; }
+.timeline .meta { font: 11px var(--mono); color: var(--dim); }
+.timeline li.comment { border-left: 2px solid var(--accent); }
+.timeline li.comment .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+.tags-line { display: flex; gap: 4px; flex-wrap: wrap; }
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+.bell { position: relative; }
+.bell > button { padding: 4px 9px; }
+.bell .count { position: absolute; right: -6px; top: -6px; min-width: 16px; height: 16px; padding: 0 4px; background: var(--bad); color: #000; font: 700 10px/16px var(--mono); text-align: center; }
+.bell .drop { position: absolute; right: 0; top: 32px; width: min(340px, 90vw); background: var(--panel); border: 1px solid var(--line2); max-height: 60vh; overflow: auto; z-index: 25; white-space: normal; }
+.bell .drop a, .bell .drop div.item { display: block; padding: 8px 10px; border-bottom: 1px solid #16161a; color: var(--text); font: 12px var(--sans); }
+.bell .drop a:hover { background: var(--raise); text-decoration: none; }
+.bell .drop .unread { border-left: 2px solid var(--accent); }
+.bell .drop time { display: block; color: var(--dim); font: 10px var(--mono); }
+.import-errors { margin: 8px 0 0; padding-left: 18px; color: var(--bad); font-size: 12px; }

@@ -3,6 +3,7 @@ import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-route
 import { useTranslation } from 'react-i18next';
 import { useAuth } from './auth';
 import { LANGUAGES, setLanguage } from './i18n';
+import { NotificationBell } from './Notifications';
 import { SearchBox } from './SearchBox';
 import { ErrorBoundary, Loading } from './ui';
 import { isAdmin } from './util';
@@ -46,6 +47,7 @@ function Header() {
         ))}
       </nav>
       <div className="who">
+        <NotificationBell />
         <span>{user.username} · {t('role.' + user.role)}</span>
         <LanguageSelect />
         <button className="ghost" onClick={() => void logout()}>{t('common.logout')}</button>

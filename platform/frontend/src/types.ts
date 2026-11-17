@@ -6,14 +6,23 @@ export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';
 
 export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string }
+export type Priority = 'low' | 'normal' | 'high' | 'critical';
 export interface IncidentRow {
   id: number; title: string; status: IncidentStatus; created_at: string; created_by: string;
   indicator_count: number; match_count: number;
+  priority: Priority; assignee: string | null; due_date: string | null; tags: string[]; merged_into: number | null;
 }
 export interface Incident {
   id: number; title: string; description: string; status: IncidentStatus;
   created_at: string; created_by: string; request_id: number | null;
+  priority: Priority; assignee: { id: number; username: string } | null;
+  due_date: string | null; tags: string[]; merged_into: number | null;
 }
+export interface TimelineEvent { id: number; kind: string; body: string; created_at: string; user: string | null }
+export interface StaffUser { id: number; username: string; role: Role }
+export interface Notice { id: number; text: string; incident_id: number | null; read: boolean; created_at: string }
+export interface Notices { unread: number; items: Notice[] }
+export interface ImportResult { created: number; ids: number[]; errors: { line: number; message: string }[] }
 export interface Indicator { id: number; type: IndicatorType; value: string; sha256: string }
 export interface IndicatorInput { type: IndicatorType; value: string }
 export interface Shared { type: IndicatorType; value: string; matched?: string; reason: string }
@@ -21,6 +30,7 @@ export interface Match { incident_id: number; title: string; confidence: number;
 export interface IncidentDetail {
   incident: Incident; indicators: Indicator[]; matches: Match[]; matches_source: 'search-service' | 'core';
   network: { id: number; incidents: number } | null;
+  timeline: TimelineEvent[];
 }
 export interface CaseInput { title: string; description: string; indicators: IndicatorInput[] }
 export interface RequestRow {
