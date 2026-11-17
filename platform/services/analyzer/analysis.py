@@ -10,6 +10,8 @@ URL_RE = re.compile(r"https?://[^\s<>\"'«»]+", re.I)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.U)
 CARD_RE = re.compile(r"(?<!\d)(?:\d[ \-]?){15}\d(?!\d)")
 PHONE_RE = re.compile(r"(?<![\d+])(?:\+7|8|7)[\s\-(]*\d{3}[\s\-)]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
+# Номера других стран — только с «+» и кодом страны: +998 90 123 45 67, +1 (415) 555-2671.
+INTL_PHONE_RE = re.compile(r"(?<![\w+])\+(?!7)[1-9][\d\s\-()]{6,20}\d(?!\d)")
 HANDLE_RE = re.compile(r"(?<![\w@./])@[A-Za-z][A-Za-z0-9_]{3,31}\b")
 TLDS = ("kz|ru|com|net|org|info|biz|online|site|xyz|top|shop|club|io|me|app|pro|store|link|live|"
         "su|ua|by|uz|kg|test|example|рф|қаз")
@@ -76,6 +78,11 @@ def extract(text):
         digits = re.sub(r"\D", "", m.group())
         add("phone", "+7" + digits[-10:], "телефон")
     rest = PHONE_RE.sub(" ", rest)
+    for m in INTL_PHONE_RE.finditer(rest):
+        digits = re.sub(r"\D", "", m.group())
+        if 8 <= len(digits) <= 15:
+            add("phone", "+" + digits, "телефон")
+    rest = INTL_PHONE_RE.sub(" ", rest)
     for m in HANDLE_RE.finditer(rest):
         add("username", m.group(), "ник в мессенджере")
     for m in DOMAIN_RE.finditer(rest):

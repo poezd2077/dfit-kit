@@ -38,6 +38,11 @@ class ExtractTest(unittest.TestCase):
                          [("url", "https://a.test/x"), ("email", "b@c.test")])
         self.assertEqual(self.kinds("Обычный текст без признаков. Цена 8 500 тенге."), [])
 
+    def test_phones_of_other_countries(self):
+        got = self.kinds("звонили с +998 90 123-45-67 и +1 (415) 555-2671, карта не номер")
+        self.assertEqual(got, [("phone", "+998901234567"), ("phone", "+14155552671")])
+        self.assertEqual(self.kinds("цена +12 тенге"), [])
+
     def test_phone_formats(self):
         for raw in ["+7 777 123 45 67", "87771234567", "8-777-123-45-67", "7 (777) 1234567"]:
             self.assertEqual(self.kinds("тел " + raw), [("phone", "+77771234567")], raw)

@@ -1,10 +1,10 @@
-// Сведения о номере от OSINT Service: офлайн-анализ номерного диапазона и упоминания в открытых источниках.
+// Сведения OSINT Service о номере, почте или ФИО: разбор без поиска по сайтам и упоминания в открытых источниках.
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { post } from './api';
 import { useToast } from './toast';
-import type { OsintFinding, PhoneOsint } from './types';
+import type { IndicatorType, OsintFinding, PhoneOsint } from './types';
 import { Panel } from './ui';
 
 type Mention = { url?: string; final_url?: string; title?: string; site?: string; verification_label?: string; fragment?: string };
@@ -12,7 +12,9 @@ type Mention = { url?: string; final_url?: string; title?: string; site?: string
 const pick = (fs: OsintFinding[] | undefined, attr: string) => fs?.find((f) => f.attribute === attr)?.value;
 const safeUrl = (u: unknown) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
 
-export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osint: PhoneOsint | null | undefined; canCheck: boolean }) {
+export const OSINT_TYPES: IndicatorType[] = ['phone', 'email', 'name'];
+
+export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: IndicatorType; value: string; osint: PhoneOsint | null | undefined; canCheck: boolean }) {
   const { t } = useTranslation();
   const toast = useToast();
   const qc = useQueryClient();
@@ -24,21 +26,33 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
   const valid = pick(off?.findings, 'phone.valid');
   const kind = pick(off?.findings, 'phone.number_type');
   const carrier = pick(off?.findings, 'phone.allocated_carrier');
-  const mentions = (men?.findings ?? []).filter((f) => f.attribute === 'mention.phone' || f.attribute === 'mention.telegram');
+  const mentions = (men?.findings ?? []).filter((f) => f.attribute.startsWith('mention.') && !f.attribute.endsWith('_scope'));
   // Поисковик не вернул ничего ни на один запрос — «не найдено» тогда ничего не значит.
-  const scope = pick(men?.findings, 'mention.phone_search_scope') as { queries_planned?: number; queries_with_results?: number; queries_failed?: number } | undefined;
+  const scope = men?.findings.find((f) => f.attribute.endsWith('_search_scope') && !f.attribute.includes('telegram'))?.value as
+    { queries_planned?: number; queries_with_results?: number; queries_failed?: number } | undefined;
+  const emailValid = pick(off?.findings, 'email.valid');
+  const disposable = pick(off?.findings, 'email.disposable');
+  const mx = pick(off?.findings, 'mail.mx') as { host?: string }[] | undefined;
+  const provider = pick(off?.findings, 'mail.provider') as string[] | undefined;
   const blind = !!scope && (scope.queries_planned ?? 0) > 0 && (scope.queries_with_results ?? 0) === 0;
   const dash = <span className="dim">{t('an.unknown')}</span>;
 
   const check = async () => {
     setChecking(true);
     // Даже при ошибке офлайн-сведения могли обновиться — перечитываем страницу в любом случае.
-    try { await post('/indicator/osint', { value }); toast.show(t('osint.started')); } catch (err) { toast.error(err); } finally { await qc.invalidateQueries(); setChecking(false); }
+    try { await post('/indicator/osint', { type, value }); toast.show(t('osint.started')); } catch (err) { toast.error(err); } finally { await qc.invalidateQueries(); setChecking(false); }
   };
 
   return (
-    <Panel title={t('osint.title')} right={mentions.length ? <span className="tag hit">{t('osint.found', { n: mentions.length })}</span> : undefined} flush={false}>
-      {off ? (
+    <Panel title={t('osint.title_' + type)} right={mentions.length ? <span className="tag hit">{t('osint.found', { n: mentions.length })}</span> : undefined} flush={false}>
+      {type === 'name' ? <p className="dim" style={{ marginTop: 0 }}>{t('osint.nameNoAnalyze')}</p> : type === 'email' ? (off ? (
+        <dl className="facts">
+          <dt>{t('osint.emailValid')}</dt><dd>{emailValid === true ? t('osint.yes') : emailValid === false ? <span className="tag hit">{t('osint.invalid')}</span> : dash}</dd>
+          <dt>{t('osint.disposable')}</dt><dd>{disposable === true ? <span className="tag hit">{t('osint.disposableYes')}</span> : disposable === false ? t('osint.no') : dash}</dd>
+          <dt>{t('osint.mx')}</dt><dd className="mono wrap">{mx?.length ? mx.map((m) => m.host).filter(Boolean).slice(0, 3).join(', ') : off.findings.length ? <span className="tag hit">{t('osint.noMx')}</span> : dash}</dd>
+          {provider?.length ? <><dt>{t('osint.provider2')}</dt><dd>{provider.join(', ')}</dd></> : null}
+        </dl>
+      ) : <p className="dim" style={{ marginTop: 0 }}>{t('osint.notAnalyzed')}</p>) : off ? (
         <dl className="facts">
           <dt>{t('osint.valid')}</dt><dd>{valid === true ? t('osint.yes') : valid === false ? <span className="tag hit">{t('osint.invalid')}</span> : dash}</dd>
           <dt>{t('osint.region')}</dt><dd>{region ? `${region.name ?? ''} (${region.code ?? '—'})` : dash}</dd>
@@ -77,7 +91,7 @@ export function PhoneOsintPanel({ value, osint, canCheck }: { value: string; osi
       {canCheck && (
         <>
           <div className="actions"><button className="ghost" disabled={checking || !!osint?.mentions_pending} onClick={() => void check()}>{checking ? t('osint.checking') : t('osint.check')}</button></div>
-          <p className="note">{t('osint.checkHint')}</p>
+          <p className="note">{t('osint.checkHint_' + type)}</p>
         </>
       )}
     </Panel>

@@ -160,6 +160,7 @@ def twist_items(brand, rows):
 POST_RE = re.compile(r'data-post="([^"]+)"(.*?)(?=data-post="|\Z)', re.S)
 TEXT_RE = re.compile(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.S)
 PHONE_RE = re.compile(r"(?<![\d+])(?:\+7|8)[\s\- (]*([3-9]\d{2})[\s\- )]*(\d{3})[\s\- ]*(\d{2})[\s\- ]*(\d{2})(?!\d)")
+INTL_PHONE_RE = re.compile(r"(?<![\w+])\+(?!7)[1-9][\d\s\-\u00a0()]{6,20}\d(?!\d)")
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+", re.I)
 DOMAIN_RE = re.compile(r"(?<![@\w.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:kz|ru|com|net|org|xyz|top|site|online|info|shop|click|link|app|pro|me|io|cc|biz|store|live|icu|vip))(?![\w.-])", re.I)
 SKIP_HOSTS = ("t.me", "telegram.me", "telegram.org", "telegra.ph")
@@ -193,6 +194,11 @@ def extract(text, links=()):
     found = []
     for m in PHONE_RE.finditer(text):
         found.append(("phone", "+7" + "".join(m.groups())))
+    # Номера других стран — только с «+» и кодом страны.
+    for m in INTL_PHONE_RE.finditer(PHONE_RE.sub(" ", text)):
+        digits = re.sub(r"\D", "", m.group())
+        if 8 <= len(digits) <= 15:
+            found.append(("phone", "+" + digits))
     for u in list(URL_RE.findall(text)) + list(links):
         u = u.rstrip(".,;:!?)»")
         host = host_of(u) or ""

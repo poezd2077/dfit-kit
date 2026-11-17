@@ -66,6 +66,12 @@ interface Row extends IndicatorInput { key: number }
 const newRow = (): Row => ({ key: ++rowSeq, type: 'phone', value: '' });
 
 /** Строки «тип + значение» с добавлением и удалением. */
+// Пример значения в поле ввода — по выбранному типу.
+const EXAMPLES: Partial<Record<IndicatorType, string>> = {
+  phone: '+7 777 123 45 67 · +998 90 123 45 67', domain: 'secure-bank.kz', url: 'https://secure-bank.kz/login',
+  email: 'manager@mail.ru', username: '@bank_support', name: 'Иванов Иван Иванович', other: '…',
+};
+
 export function IndicatorRows({ rows, onChange }: { rows: Row[]; onChange: (rows: Row[]) => void }) {
   const { t } = useTranslation();
   const set = (key: number, part: Partial<IndicatorInput>) => onChange(rows.map((r) => (r.key === key ? { ...r, ...part } : r)));
@@ -78,7 +84,7 @@ export function IndicatorRows({ rows, onChange }: { rows: Row[]; onChange: (rows
               {INDICATOR_TYPES.map((k) => <option key={k} value={k}>{t('type.' + k)}</option>)}
             </select>
           </div>
-          <input aria-label={t('form.indicatorValue')} placeholder="+7 777 123 45 67" value={r.value}
+          <input aria-label={t('form.indicatorValue')} placeholder={EXAMPLES[r.type] ?? ''} value={r.value}
             onChange={(e) => set(r.key, { value: e.target.value })} />
           <button type="button" className="ghost fit" aria-label={t('form.removeRow')}
             onClick={() => onChange(rows.filter((x) => x.key !== r.key))}>✕</button>

@@ -2,7 +2,7 @@
   --bg: #000; --panel: #070708; --raise: #101012; --line: #26262a; --line2: #3a3a40;
   --text: #ececec; --dim: #85858c; --faint: #55555c;
   --accent: #8fb4ff; --ok: #3fd69b; --warn: #f0b24a; --bad: #ff5f57;
-  --phone: #3fd69b; --domain: #8fb4ff; --url: #c69bff; --email: #f0b24a; --username: #5fd0e0; --other: #9a9aa2;
+  --phone: #3fd69b; --domain: #8fb4ff; --url: #c69bff; --email: #f0b24a; --username: #5fd0e0; --name: #f08a9a; --other: #9a9aa2;
   --mono: "JetBrains Mono", "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
   --sans: "Inter", "Noto Sans", system-ui, sans-serif;
 }
@@ -86,6 +86,7 @@ h1.mono { font-size: 18px; }
 .tag.url { color: var(--url); border-color: var(--url); }
 .tag.email { color: var(--email); border-color: var(--email); }
 .tag.username { color: var(--username); border-color: var(--username); }
+.tag.name { color: var(--name); border-color: var(--name); }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); margin-right: 6px; }
 .dot.up { background: var(--ok); } .dot.down { background: var(--bad); }
 

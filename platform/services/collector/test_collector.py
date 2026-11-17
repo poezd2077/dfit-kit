@@ -80,6 +80,11 @@ class Telegram(unittest.TestCase):
         items, _ = C.telegram_items("police_kz", PAGE, after=10)
         self.assertTrue(all(i["url"].endswith("/11") for i in items))
 
+    def test_phones_of_other_countries(self):
+        got = C.extract("Мошенник из Ташкента: +998 90 123-45-67, ещё +1 415 555 2671 и наш 8 707 123 45 67")
+        phones = [v for k, v in got if k == "phone"]
+        self.assertEqual(sorted(phones), ["+14155552671", "+77071234567", "+998901234567"])
+
     def test_channel_names(self):
         for raw in ("@police_kz", "https://t.me/s/police_kz", "t.me/police_kz/5", "police_kz"):
             self.assertEqual(C.channel_name(raw), "police_kz")

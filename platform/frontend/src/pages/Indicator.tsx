@@ -7,7 +7,7 @@ import { useAuth } from '../auth';
 import { useToast } from '../toast';
 import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
-import { PhoneOsintPanel } from '../PhoneOsint';
+import { IndicatorOsintPanel, OSINT_TYPES } from '../IndicatorOsint';
 import { UsernamePanel } from '../UsernameOsint';
 import { sourceLabel } from './Findings';
 import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
@@ -118,7 +118,7 @@ export function IndicatorPage() {
             </Panel>
           )}
           {type === 'username' && <UsernamePanel value={d.indicator.value} data={d.username_osint} canCheck={isStaff(user?.role)} />}
-          {type === 'phone' && <PhoneOsintPanel value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
+          {OSINT_TYPES.includes(type) && <IndicatorOsintPanel type={type} value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>
         </div>
         <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>

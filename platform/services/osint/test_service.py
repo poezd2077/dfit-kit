@@ -89,6 +89,35 @@ class ServiceTest(unittest.TestCase):
             self.assertIn(flag, argv)
         self.assertEqual(argv[-2:], ["--", "nick"])
 
+    def test_email_offline_checks_find_disposable_mailboxes(self):
+        import asyncio
+        r = asyncio.run(service.run_modules("Ivan.Petrov@Mailinator.com",
+                        [service.EmailSyntaxModule(), service.DisposableEmailModule()], network=False,
+                        kind=service.TargetType.EMAIL))
+        got = {f["attribute"]: f["value"] for f in r["findings"]}
+        self.assertEqual((got["email.valid"], got["email.disposable"]), (True, True))
+        self.assertEqual(r["errors"], [])
+
+    def test_phones_of_any_country_are_analyzed(self):
+        for phone, code, region in [("+998901234567", "+998", "UZ"), ("+79161234567", "+7", "RU"), ("+14155552671", "+1", "US")]:
+            r = service.handle_indicator_analyze({"type": "phone", "value": phone})
+            got = {f["attribute"]: f["value"] for f in r["findings"]}
+            self.assertEqual((got["phone.country_code"], got["phone.region"]["code"]), (code, region), phone)
+
+    def test_unknown_types_and_empty_values_are_rejected(self):
+        with self.assertRaises(ValueError):
+            service.handle_indicator_analyze({"type": "car", "value": "x"})
+        with self.assertRaises(ValueError):
+            service.handle_indicator_analyze({"type": "email", "value": " "})
+        self.assertEqual(service.handle_indicator_analyze({"type": "name", "value": "Иванов Иван"})["ran"], [])
+
+    def test_names_and_emails_use_the_toolkit_spellings_in_telegram(self):
+        from osint_toolkit.core.detector import parse_as
+        name = parse_as("Иванов Иван Иванович", service.TargetType.NAME, default_region="KZ")
+        got = service.KzTelegramMentions.spellings(name, service.settings(["c_name"]))
+        self.assertIn("Иванов Иван Иванович", got)
+        self.assertFalse(any("-" in g and g[0].isdigit() for g in got), "казахстанская запись — только для номеров")
+
     def test_mentions_through_a_search_provider(self):
         web = ThreadingHTTPServer(("127.0.0.1", 0), FakeWeb)
         threading.Thread(target=web.serve_forever, daemon=True).start()

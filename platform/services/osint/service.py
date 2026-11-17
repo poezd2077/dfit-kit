@@ -29,7 +29,10 @@ from osint_toolkit.config import Settings  # noqa: E402
 from osint_toolkit.core.detector import parse_as  # noqa: E402
 from osint_toolkit.core.models import TargetType  # noqa: E402
 from osint_toolkit.modules.base import ModuleContext  # noqa: E402
-from osint_toolkit.modules.mentions.identifiers import PhoneMentionsModule  # noqa: E402
+from osint_toolkit.modules.email.disposable import DisposableEmailModule  # noqa: E402
+from osint_toolkit.modules.email.syntax import EmailSyntaxModule  # noqa: E402
+from osint_toolkit.modules.domain.mx import MxModule  # noqa: E402
+from osint_toolkit.modules.mentions.identifiers import EmailMentionsModule, NameMentionsModule, PhoneMentionsModule  # noqa: E402
 from osint_toolkit.modules.mentions.telegram import TelegramMentionsModule  # noqa: E402
 from osint_toolkit.modules.phone.numbering import PhoneNumberingModule  # noqa: E402
 from osint_toolkit.net.services import NetworkServices  # noqa: E402
@@ -54,7 +57,7 @@ class KzTelegramMentions(TelegramMentionsModule):
     def spellings(target, settings):
         digits = re.sub(r"\D", "", target.normalized)
         own = []
-        if len(digits) == 11 and digits.startswith("7"):
+        if target.type == TargetType.PHONE and len(digits) == 11 and digits.startswith("7"):
             code, a, b, c = digits[1:4], digits[4:7], digits[7:9], digits[9:11]
             own = ["%s-%s-%s" % (a, b, c), "%s %s %s %s" % (code, a, b, c)]
         base = TelegramMentionsModule.spellings(target, settings)
@@ -93,9 +96,9 @@ def finding_json(f):
     }
 
 
-async def run_modules(phone, modules, network, channels=None):
+async def run_modules(value, modules, network, channels=None, kind=TargetType.PHONE):
     s = settings(channels)
-    target = parse_as(phone, TargetType.PHONE, default_region=s.default_region)
+    target = parse_as(value, kind, default_region=s.default_region)
     net = NetworkServices(s) if network else None
     found, limits, errors, ran, skipped, hidden = [], [], [], [], [], 0
     try:
@@ -126,7 +129,7 @@ async def run_modules(phone, modules, network, channels=None):
     finally:
         if net:
             await net.aclose()
-    return {"phone": target.normalized, "findings": found, "limitations": limits, "errors": errors,
+    return {"phone": target.normalized, "value": target.normalized, "findings": found, "limitations": limits, "errors": errors,
             "ran": ran, "skipped": skipped, "hidden_ephemeral": hidden}
 
 
@@ -135,6 +138,40 @@ def mentions_available():
     reasons = [m.availability(s).reason for m in (PhoneMentionsModule(), TelegramMentionsModule())]
     ok = any(r is None for r in reasons)
     return ok, None if ok else "; ".join(r for r in reasons if r)
+
+
+# Какие проверки для какого типа индикатора. «analyze» — без поиска по сайтам
+# (для почты — ещё DNS-запрос MX к домену), «mentions» — поисковик и Telegram-каналы.
+# Новый тип — добавить строку сюда (и тип в ядре); новый модуль — в нужный список.
+CHECKS = {
+    "phone": {"target": TargetType.PHONE, "analyze": lambda: [PhoneNumberingModule()], "analyze_net": False,
+              "mentions": lambda: [PhoneMentionsModule(), KzTelegramMentions()]},
+    "email": {"target": TargetType.EMAIL, "analyze": lambda: [EmailSyntaxModule(), DisposableEmailModule(), MxModule()],
+              "analyze_net": True, "mentions": lambda: [EmailMentionsModule(), KzTelegramMentions()]},
+    "name": {"target": TargetType.NAME, "analyze": lambda: [], "analyze_net": False,
+             "mentions": lambda: [NameMentionsModule(), KzTelegramMentions()]},
+}
+
+
+def check_of(body):
+    kind = str(body.get("type", "phone"))
+    if kind not in CHECKS:
+        raise ValueError("тип «%s» не поддерживается: %s" % (kind, ", ".join(CHECKS)))
+    value = str(body.get("value", body.get("phone", ""))).strip()
+    if not value:
+        raise ValueError("пустое значение")
+    return CHECKS[kind], value
+
+
+def handle_indicator_analyze(body):
+    c, value = check_of(body)
+    return asyncio.run(run_modules(value, c["analyze"](), network=c["analyze_net"], kind=c["target"]))
+
+
+def handle_indicator_mentions(body):
+    c, value = check_of(body)
+    channels = channel_names(body.get("tg_channels"))
+    return asyncio.run(run_modules(value, c["mentions"](), network=True, channels=channels, kind=c["target"]))
 
 
 def handle_analyze(body):
@@ -200,7 +237,8 @@ def handle_username(body):
             "Отсутствие сайта в списке не значит, что аккаунта нет: сайт мог не ответить или заблокировать запрос."]}
 
 
-ROUTES = {"/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions,
+ROUTES = {"/api/v1/indicator/analyze": handle_indicator_analyze, "/api/v1/indicator/mentions": handle_indicator_mentions,
+          "/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions,
           "/api/v1/username/check": handle_username}
 
 

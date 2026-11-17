@@ -45,7 +45,7 @@ const MAX_CANDIDATES: i64 = 5000;
 const MAX_GRAPH_ROWS: i64 = 5000;
 /// Сколько связей участвует в поиске сетей (Graph Engine).
 const MAX_NETWORK_EDGES: i64 = 100_000;
-const INDICATOR_TYPES: [&str; 6] = ["phone", "domain", "url", "email", "username", "other"];
+const INDICATOR_TYPES: [&str; 7] = ["phone", "domain", "url", "email", "username", "name", "other"];
 /// Роли: admin — всё, включая сервисы и пользователей; investigator (следователь) —
 /// ведёт инциденты и рассматривает заявки; user — смотрит и подаёт заявки.
 const ROLES: [&str; 3] = ["admin", "investigator", "user"];
@@ -421,6 +421,29 @@ pub fn normalize(kind: &str, raw: &str) -> Result<String, String> {
                 return Err(format!("Ник «{v}»: латиница, цифры, «_», «.», «-», от 2 до 64 символов"));
             }
             Ok(nick)
+        }
+        "name" => {
+            // ФИО: слова с заглавной буквы через один пробел — «иванов  иван» и «Иванов Иван» одно и то же.
+            let words: Vec<String> = v
+                .split_whitespace()
+                .map(|w| {
+                    let mut out = String::new();
+                    let mut start = true;
+                    for c in w.chars() {
+                        if start { out.extend(c.to_uppercase()); } else { out.extend(c.to_lowercase()); }
+                        start = c == '-' || c == '\'';
+                    }
+                    out
+                })
+                .collect();
+            let joined = words.join(" ");
+            let ok = words.len() >= 2
+                && joined.chars().count() <= 100
+                && joined.chars().all(|c| c.is_alphabetic() || " -'.".contains(c));
+            if !ok {
+                return Err(format!("ФИО «{v}»: хотя бы фамилия и имя, только буквы, пробел, «-», «'», «.»"));
+            }
+            Ok(joined)
         }
         "other" => Ok(v.to_string()),
         _ => Err(format!(
@@ -1105,6 +1128,8 @@ pub fn mask(kind: &str, value: &str) -> String {
     };
     match kind {
         "phone" => keep(5, 2),
+        // ФИО обычный пользователь видит только по первым буквам: «И••• И•••».
+        "name" => value.split_whitespace().map(|w| format!("{}•••", w.chars().next().unwrap_or('•'))).collect::<Vec<_>>().join(" "),
         "email" => match value.split_once('@') {
             Some((name, domain)) => {
                 let zone = domain.rsplit('.').next().unwrap_or("");
@@ -2489,7 +2514,7 @@ async fn indicator_page(State(st): State<AppState>, user: AuthUser, Query(p): Qu
         Some(h) => load_enrichments(&st.db, std::slice::from_ref(h)).await?.get(h).cloned(),
         None => None,
     };
-    let osint = if p.kind == "phone" { load_osint(&st.db, &p.value).await? } else { None };
+    let osint = if OSINT_TYPES.contains(&p.kind.as_str()) { load_osint(&st.db, &p.kind, &p.value).await? } else { None };
     let username_osint = if p.kind == "username" { Some(load_username_osint(&st.db, &p.value).await?) } else { None };
     let seen_in_sources = sightings(&st.db, &p.value, host.as_deref()).await?;
     ok(json!({
@@ -2644,9 +2669,16 @@ async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e)
 const OSINT_OFFLINE_BATCH: i64 = 100;
 /// Что отправить OSINT Service для поиска упоминаний: номер и публичные Telegram-каналы,
 /// которые администратор задал для Collector Service (в них ищется номер через t.me/s/<канал>?q=).
-async fn mentions_body(db: &PgPool, phone: &str) -> Result<Value, ApiError> {
+async fn mentions_body(db: &PgPool, kind: &str, value: &str) -> Result<Value, ApiError> {
     let channels = collector_config(db).await?.channels;
-    Ok(json!({ "phone": phone, "tg_channels": channels }))
+    Ok(json!({ "type": kind, "value": value, "tg_channels": channels }))
+}
+
+/// Какие типы индикаторов проверяет OSINT Service и есть ли у типа разбор без поиска по сайтам.
+const OSINT_TYPES: [&str; 3] = ["phone", "email", "name"];
+const OSINT_ANALYZE_TYPES: [&str; 2] = ["phone", "email"];
+fn job_key(kind: &str, value: &str) -> String {
+    format!("{kind}:{value}")
 }
 
 /// Поиск упоминаний идёт минутами, поэтому по кнопке он запускается в фоне.
@@ -2775,26 +2807,28 @@ async fn osint_settings(db: &PgPool) -> Result<OsintSettings, ApiError> {
     })
 }
 
-async fn store_offline(db: &PgPool, phone: &str, result: &Value) -> Result<(), ApiError> {
+async fn store_offline(db: &PgPool, kind: &str, value: &str, result: &Value) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO phone_osint (phone, offline, offline_at) VALUES ($1, $2, now())
-         ON CONFLICT (phone) DO UPDATE SET offline = excluded.offline, offline_at = now()",
+        "INSERT INTO indicator_osint (type, value, offline, offline_at) VALUES ($3, $1, $2, now())
+         ON CONFLICT (type, value) DO UPDATE SET offline = excluded.offline, offline_at = now()",
     )
-    .bind(phone)
+    .bind(value)
     .bind(result.to_string())
+    .bind(kind)
     .execute(db)
     .await?;
     Ok(())
 }
 
-async fn store_mentions(db: &PgPool, phone: &str, result: &Value, by: Option<i64>) -> Result<(), ApiError> {
+async fn store_mentions(db: &PgPool, kind: &str, value: &str, result: &Value, by: Option<i64>) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO phone_osint (phone, mentions, mentions_at, mentions_by) VALUES ($1, $2, now(), $3)
-         ON CONFLICT (phone) DO UPDATE SET mentions = excluded.mentions, mentions_at = now(), mentions_by = $3",
+        "INSERT INTO indicator_osint (type, value, mentions, mentions_at, mentions_by) VALUES ($4, $1, $2, now(), $3)
+         ON CONFLICT (type, value) DO UPDATE SET mentions = excluded.mentions, mentions_at = now(), mentions_by = $3",
     )
-    .bind(phone)
+    .bind(value)
     .bind(result.to_string())
     .bind(by)
+    .bind(kind)
     .execute(db)
     .await?;
     Ok(())
@@ -2828,26 +2862,29 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
     if service_url(st, "osint-service").await.is_none() {
         return Ok((0, 0));
     }
-    // 1. Офлайн-анализ: без сети, для всех номеров базы.
-    let fresh: Vec<String> = sqlx::query_scalar(
-        "SELECT x.value FROM indicators x
-         LEFT JOIN phone_osint p ON p.phone = x.value
-         WHERE x.type = 'phone' AND p.offline_at IS NULL
-         GROUP BY x.value ORDER BY COUNT(DISTINCT x.incident_id) DESC, x.value LIMIT $1",
+    // 1. Разбор без поиска по сайтам — для всех номеров и почты из базы
+    //    (номер — офлайн; почта — синтаксис, одноразовые ящики и MX домена).
+    let fresh: Vec<(String, String)> = sqlx::query_as(
+        "SELECT x.type, x.value FROM indicators x
+         LEFT JOIN indicator_osint p ON p.type = x.type AND p.value = x.value
+         WHERE x.type = ANY($2) AND p.offline_at IS NULL
+         GROUP BY x.type, x.value ORDER BY COUNT(DISTINCT x.incident_id) DESC, x.type DESC, x.value LIMIT $1",
     )
     .bind(OSINT_OFFLINE_BATCH)
+    .bind(&OSINT_ANALYZE_TYPES[..])
     .fetch_all(&st.db)
     .await?;
     let mut offline = 0;
-    for phone in fresh {
-        let v = match call_service_within(st, "osint-service", "/phone/analyze", &json!({ "phone": phone }), Duration::from_secs(10)).await {
+    for (kind, phone) in fresh {
+        let body = json!({ "type": kind, "value": phone });
+        let v = match call_service_within(st, "osint-service", "/indicator/analyze", &body, Duration::from_secs(20)).await {
             Some(v) => osint_result(&v),
             // Сервис жив, но номер не разобрал (например, неверный номер) — запоминаем, чтобы он не держал очередь.
-            None if service_alive(st).await => json!({ "findings": [], "limitations": [], "errors": ["OSINT Service не смог разобрать номер"],
+            None if service_alive(st).await => json!({ "findings": [], "limitations": [], "errors": ["OSINT Service не смог разобрать значение"],
                                                        "ran": [], "skipped": [], "hidden_ephemeral": 0 }),
             None => break, // сервис не отвечает — попробуем в следующий раз
         };
-        store_offline(&st.db, &phone, &v).await?;
+        store_offline(&st.db, &kind, &phone, &v).await?;
         offline += 1;
     }
 
@@ -2858,7 +2895,7 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
         return Ok((offline, 0));
     }
     let today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM phone_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL",
+        "SELECT COUNT(*) FROM indicator_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL",
     )
     .fetch_one(&st.db)
     .await?;
@@ -2867,7 +2904,7 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
     }
     let next: Option<String> = sqlx::query_scalar(&format!(
         "SELECT x.value FROM indicators x
-         LEFT JOIN phone_osint p ON p.phone = x.value
+         LEFT JOIN indicator_osint p ON p.type = 'phone' AND p.value = x.value
          WHERE x.type = 'phone' AND {VALID_PHONE}
            AND (p.mentions_at IS NULL OR p.mentions_at < now() - make_interval(days => $2::int))
          GROUP BY x.value
@@ -2879,15 +2916,15 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
     .fetch_optional(&st.db)
     .await?;
     let Some(phone) = next else { return Ok((offline, 0)) };
-    let body = mentions_body(&st.db, &phone).await?;
-    let Some(v) = call_service_within(st, "osint-service", "/phone/mentions", &body, OSINT_MENTIONS_TIMEOUT).await
+    let body = mentions_body(&st.db, "phone", &phone).await?;
+    let Some(v) = call_service_within(st, "osint-service", "/indicator/mentions", &body, OSINT_MENTIONS_TIMEOUT).await
     else {
         return Ok((offline, 0));
     };
     if mentions_skipped(&v).is_some() {
         return Ok((offline, 0)); // поисковик не настроен — номер не помечаем проверенным
     }
-    store_mentions(&st.db, &phone, &osint_result(&v), None).await?;
+    store_mentions(&st.db, "phone", &phone, &osint_result(&v), None).await?;
     let mut db = st.db.acquire().await?;
     let found = v["findings"].as_array().map_or(0, |f| f.iter().filter(|x| x["attribute"] == "mention.phone").count());
     audit(&mut db, None, "osint.mentions", &format!("{phone}: упоминаний {found} (автоматически)")).await;
@@ -2904,17 +2941,20 @@ pub async fn osint_loop(st: AppState) {
     }
 }
 
-async fn load_osint(db: &PgPool, phone: &str) -> Result<Option<Value>, ApiError> {
+async fn load_osint(db: &PgPool, kind: &str, value: &str) -> Result<Option<Value>, ApiError> {
     let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
-        "SELECT p.offline, {off}, p.mentions, {men}, u.username FROM phone_osint p
-         LEFT JOIN users u ON u.id = p.mentions_by WHERE p.phone = $1",
+        "SELECT p.offline, {off}, p.mentions, {men}, u.username FROM indicator_osint p
+         LEFT JOIN users u ON u.id = p.mentions_by WHERE p.type = $1 AND p.value = $2",
         off = ts("p.offline_at"),
         men = ts("p.mentions_at")
     ))
-    .bind(phone)
+    .bind(kind)
+    .bind(value)
     .fetch_optional(db)
     .await?;
-    let job = mention_jobs().lock().unwrap().get(phone).cloned();
+    let job = mention_jobs().lock().unwrap().get(&job_key(kind, value)).cloned();
+    // Поиск по кнопке запущен, а строки ещё нет (у ФИО нет разбора без поиска) — всё равно показываем «идёт поиск».
+    let row = row.or_else(|| job.as_ref().map(|_| (None, None, None, None, None)));
     Ok(row.map(|(offline, offline_at, mentions, mentions_at, by)| {
         let parse = |t: Option<String>| t.and_then(|x| serde_json::from_str::<Value>(&x).ok());
         json!({
@@ -2929,40 +2969,53 @@ async fn load_osint(db: &PgPool, phone: &str) -> Result<Option<Value>, ApiError>
 
 #[derive(Deserialize)]
 struct OsintIn {
+    /// Тип индикатора: phone (по умолчанию), email или name. Для ника — свой маршрут.
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
     value: String,
 }
 
-/// Проверить номер сейчас (по кнопке следователя): офлайн-анализ и поиск упоминаний.
-/// Проверяются только номера, которые есть в базе платформы.
+/// Проверить номер, почту или ФИО сейчас (по кнопке следователя): разбор и поиск упоминаний.
+/// Проверяется только то, что есть в базе платформы.
 async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
     user.require_staff()?;
-    let phone = normalize("phone", &o.value).map_err(ApiError::bad)?;
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = 'phone' AND value = $1)")
+    let kind = o.kind.unwrap_or_else(|| "phone".into());
+    if !OSINT_TYPES.contains(&kind.as_str()) {
+        return Err(ApiError::bad("Проверяются номера, почта и ФИО; для ника — своя кнопка"));
+    }
+    let phone = normalize(&kind, &o.value).map_err(ApiError::bad)?;
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = $1 AND value = $2)")
+        .bind(&kind)
         .bind(&phone)
         .fetch_one(&st.db)
         .await?;
     if !known {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого номера нет в базе: проверяются только номера из инцидентов"));
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого значения нет в базе: проверяется только то, что есть в инцидентах"));
     }
     let unavailable = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен");
-    let body = json!({ "phone": phone });
-    let v = call_service_within(&st, "osint-service", "/phone/analyze", &body, Duration::from_secs(10)).await.ok_or_else(unavailable)?;
-    store_offline(&st.db, &phone, &osint_result(&v)).await?;
+    if OSINT_ANALYZE_TYPES.contains(&kind.as_str()) {
+        let body = json!({ "type": kind, "value": phone });
+        let v = call_service_within(&st, "osint-service", "/indicator/analyze", &body, Duration::from_secs(20)).await.ok_or_else(unavailable)?;
+        store_offline(&st.db, &kind, &phone, &osint_result(&v)).await?;
+    } else if service_url(&st, "osint-service").await.is_none() {
+        return Err(unavailable());
+    }
+    let key = job_key(&kind, &phone);
     {
         let mut jobs = mention_jobs().lock().unwrap();
-        if matches!(jobs.get(&phone), Some(None)) {
-            return Err(ApiError::new(StatusCode::CONFLICT, "busy", "Поиск упоминаний этого номера уже идёт"));
+        if matches!(jobs.get(&key), Some(None)) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "busy", "Поиск упоминаний уже идёт"));
         }
-        jobs.insert(phone.clone(), None);
+        jobs.insert(key.clone(), None);
     }
     let mut db = st.db.acquire().await?;
-    audit(&mut db, Some(user.id), "osint.check", &phone).await;
+    audit(&mut db, Some(user.id), "osint.check", &format!("{kind} {phone}")).await;
     drop(db);
-    // Поиск упоминаний — в фоне; страница номера покажет результат, когда он будет готов.
-    let (bg, who, ph) = (st.clone(), user.id, phone.clone());
-    let body = mentions_body(&st.db, &phone).await?;
+    // Поиск упоминаний — в фоне; страница индикатора покажет результат, когда он будет готов.
+    let (bg, who, ph, k) = (st.clone(), user.id, phone.clone(), kind.clone());
+    let body = mentions_body(&st.db, &kind, &phone).await?;
     tokio::spawn(async move {
-        let failure = match call_service_within(&bg, "osint-service", "/phone/mentions", &body, OSINT_MENTIONS_TIMEOUT).await {
+        let failure = match call_service_within(&bg, "osint-service", "/indicator/mentions", &body, OSINT_MENTIONS_TIMEOUT).await {
             None => Some("OSINT Service не ответил".to_string()),
             Some(v) => match mentions_skipped(&v) {
                 // Ни один источник не отработал: прежний результат не затираем.
@@ -2971,16 +3024,16 @@ async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): Api
                 } else {
                     format!("поиск не выполнялся: {why}")
                 }),
-                None => store_mentions(&bg.db, &ph, &osint_result(&v), Some(who)).await.err().map(|e| e.message),
+                None => store_mentions(&bg.db, &k, &ph, &osint_result(&v), Some(who)).await.err().map(|e| e.message),
             },
         };
         let mut jobs = mention_jobs().lock().unwrap();
         match failure {
-            Some(why) => { jobs.insert(ph, Some(why)); }
-            None => { jobs.remove(&ph); }
+            Some(why) => { jobs.insert(key, Some(why)); }
+            None => { jobs.remove(&key); }
         }
     });
-    ok(json!({ "success": true, "started": true, "osint": load_osint(&st.db, &phone).await? }))
+    ok(json!({ "success": true, "started": true, "osint": load_osint(&st.db, &kind, &phone).await? }))
 }
 
 async fn get_osint_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult {
@@ -3000,11 +3053,11 @@ async fn get_osint_settings(State(st): State<AppState>, user: AuthUser) -> ApiRe
         async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(&db).await }
     };
     let phones = count("SELECT COUNT(DISTINCT value) FROM indicators WHERE type = 'phone'").await?;
-    let offline = count("SELECT COUNT(*) FROM phone_osint WHERE offline_at IS NOT NULL").await?;
-    let mentions = count("SELECT COUNT(*) FROM phone_osint WHERE mentions_at IS NOT NULL").await?;
-    let today = count("SELECT COUNT(*) FROM phone_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL").await?;
+    let offline = count("SELECT COUNT(*) FROM indicator_osint WHERE type = 'phone' AND offline_at IS NOT NULL").await?;
+    let mentions = count("SELECT COUNT(*) FROM indicator_osint WHERE type = 'phone' AND mentions_at IS NOT NULL").await?;
+    let today = count("SELECT COUNT(*) FROM indicator_osint WHERE mentions_at > now() - interval '1 day' AND mentions_by IS NULL").await?;
     let candidates: i64 = sqlx::query_scalar(
-        &format!("SELECT COUNT(*) FROM (SELECT x.value FROM indicators x JOIN phone_osint p ON p.phone = x.value
+        &format!("SELECT COUNT(*) FROM (SELECT x.value FROM indicators x JOIN indicator_osint p ON p.type = 'phone' AND p.value = x.value
          WHERE x.type = 'phone' AND {VALID_PHONE}
          GROUP BY x.value HAVING COUNT(DISTINCT x.incident_id) >= $1) AS t"),
     )
@@ -3882,6 +3935,11 @@ mod tests {
         assert!(normalize("passport", "123").is_err());
         assert!(normalize("other", "   ").is_err());
         assert_eq!(normalize("username", "@Bank_Support").unwrap(), "bank_support");
+        assert_eq!(normalize("name", "  иванов   иван-петр ").unwrap(), "Иванов Иван-Петр");
+        assert_eq!(normalize("name", "O'BRIEN john").unwrap(), "O'Brien John");
+        assert!(normalize("name", "Иванов").is_err());
+        assert!(normalize("name", "Иванов 123").is_err());
+        assert_eq!(normalize("phone", "+998 90 123-45-67").unwrap(), "+998901234567");
         assert!(normalize("username", "a").is_err());
         assert!(normalize("username", "@ник").is_err());
         assert!(normalize("username", "-start").is_err());

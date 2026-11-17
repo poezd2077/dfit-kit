@@ -16,7 +16,7 @@ export interface GraphFilter {
 }
 
 export const DEFAULT_FILTER: GraphFilter = {
-  network: null, minSize: 2, types: ['phone', 'domain', 'url', 'email', 'username', 'other'], status: 'all', hideOneOff: false,
+  network: null, minSize: 2, types: ['phone', 'domain', 'url', 'email', 'username', 'name', 'other'], status: 'all', hideOneOff: false,
 };
 
 /** Размер каждой сети: сколько в ней инцидентов. */

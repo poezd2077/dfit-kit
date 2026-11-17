@@ -1,6 +1,6 @@
 // Ответы API ядра. Пока описаны вручную; позже их будет генерировать OpenAPI.
 export type Role = 'admin' | 'investigator' | 'user';
-export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'username' | 'other';
+export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'username' | 'name' | 'other';
 export type IncidentStatus = 'open' | 'closed';
 export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';

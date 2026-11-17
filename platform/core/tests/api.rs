@@ -1027,19 +1027,28 @@ async fn responses_carry_security_headers() {
 async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> String {
     let a1 = asked.clone();
     let stub = Router::new()
-        .route("/api/v1/phone/analyze", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
-            a1.lock().unwrap().push(format!("analyze {}", b["phone"].as_str().unwrap()));
-            if b["phone"] == "+70000000000" {
+        .route("/api/v1/indicator/analyze", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
+            // Номера записываем как раньше: «analyze +7…»; другие типы — с типом: «analyze email a@b».
+            let label = if b["type"] == "phone" { String::new() } else { format!("{} ", b["type"].as_str().unwrap()) };
+            a1.lock().unwrap().push(format!("analyze {label}{}", b["value"].as_str().unwrap()));
+            if b["value"] == "+70000000000" {
                 let err = json!({ "success": false, "error": { "code": "bad_request", "message": "неверный номер" } });
                 return (StatusCode::BAD_REQUEST, axum::Json(err));
+            }
+            if b["type"] == "email" {
+                return (StatusCode::OK, axum::Json(json!({ "success": true, "value": b["value"], "findings": [
+                    { "module": "email.disposable", "attribute": "email.disposable", "value": true, "confidence": "confirmed",
+                      "evidence": "Домен в списке временной почты" } ],
+                    "limitations": [], "errors": [], "ran": ["email.disposable"], "skipped": [], "hidden_ephemeral": 0 })));
             }
             (StatusCode::OK, axum::Json(json!({ "success": true, "phone": b["phone"], "findings": [
                 { "module": "phone.numbering", "attribute": "phone.region", "value": "KZ", "confidence": "high" },
                 { "module": "phone.numbering", "attribute": "phone.valid", "value": true, "confidence": "high" } ],
                 "limitations": [], "errors": [], "ran": ["phone.numbering"], "skipped": [], "hidden_ephemeral": 0 })))
         }))
-        .route("/api/v1/phone/mentions", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
-            asked.lock().unwrap().push(format!("mentions {}", b["phone"].as_str().unwrap()));
+        .route("/api/v1/indicator/mentions", axum::routing::post(move |axum::Json(b): axum::Json<Value>| async move {
+            let label = if b["type"] == "phone" { String::new() } else { format!("{} ", b["type"].as_str().unwrap()) };
+            asked.lock().unwrap().push(format!("mentions {label}{}", b["value"].as_str().unwrap()));
             // Каналы Telegram из настроек Collector Service передаются вместе с номером.
             if let Some(ch) = b["tg_channels"].as_array().filter(|c| !c.is_empty()) {
                 asked.lock().unwrap().push(format!("channels {}", ch.iter().filter_map(|c| c.as_str()).collect::<Vec<_>>().join(",")));
@@ -1302,4 +1311,59 @@ async fn usernames_are_a_type_and_are_checked_on_demand() {
     let u = &done["username_osint"];
     assert_eq!(u["result"]["profiles"][0]["url"], "https://github.com/bank_support_kz");
     assert_eq!((u["result"]["sites_checked"].clone(), u["checked_by"].clone()), (json!(500), json!("sledovatel")));
+}
+
+#[tokio::test]
+async fn emails_and_full_names_are_checked_too() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    // ФИО — отдельный тип: слова с заглавной, лишние пробелы убираются; одно слово — не ФИО.
+    let body = json!({ "title": "Звонок «из банка»", "indicators": [
+        { "type": "name", "value": "  иванов   иван-петр  " }, { "type": "email", "value": "Scam@Temp-Mail.test" },
+        { "type": "phone", "value": "+998 90 123 45 67" } ] });
+    let (s, v) = call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let id = v["incident_id"].clone();
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{id}"), Some(&inv), None).await;
+    let vals: Vec<&str> = v["indicators"].as_array().unwrap().iter().map(|i| i["value"].as_str().unwrap()).collect();
+    assert!(vals.contains(&"Иванов Иван-Петр") && vals.contains(&"+998901234567") && vals.contains(&"scam@temp-mail.test"), "{vals:?}");
+    let bad = json!({ "title": "x", "indicators": [{ "type": "name", "value": "Иванов" }] });
+    assert_eq!(call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    // Обычный пользователь видит ФИО только по первым буквам.
+    let (_, v) = call(&app, "GET", &format!("/api/v1/incidents/{id}"), Some(&citizen), None).await;
+    let shown: Vec<&str> = v["indicators"].as_array().unwrap().iter().map(|i| i["value"].as_str().unwrap()).collect();
+    assert!(shown.contains(&"И••• И•••"), "{shown:?}");
+
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = fake_osint_service(asked.clone()).await;
+    assert_eq!(register_named(&app, "osint-service", &url).await, StatusCode::OK);
+    // Фоновый разбор: номер любой страны и почта; ФИО без поиска по сайтам не разбирается.
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (2, 0));
+    {
+        let a = asked.lock().unwrap();
+        assert!(a.iter().any(|x| x == "analyze +998901234567") && a.iter().any(|x| x == "analyze email scam@temp-mail.test"), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("Иванов")), "ФИО без кнопки наружу не уходит");
+    }
+    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=email&value=scam%40temp-mail.test", Some(&inv), None).await;
+    assert_eq!(v["osint"]["offline"]["findings"][0]["attribute"], "email.disposable");
+
+    // Кнопка для ФИО: поиск упоминаний в фоне, результат на странице ФИО.
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "name", "value": "Петров Пётр" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "чужое ФИО не проверяется");
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "url", "value": "https://x.test" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "name", "value": "иванов иван-петр" }))).await;
+    assert_eq!((s, v["started"].clone()), (StatusCode::OK, json!(true)));
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        let (_, v) = call(&app, "GET", "/api/v1/indicator?type=name&value=%D0%98%D0%B2%D0%B0%D0%BD%D0%BE%D0%B2%20%D0%98%D0%B2%D0%B0%D0%BD-%D0%9F%D0%B5%D1%82%D1%80", Some(&inv), None).await;
+        if v["osint"]["mentions_pending"] == false && !v["osint"]["mentions_at"].is_null() {
+            done = v;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(done["osint"]["mentions_by"], "sledovatel");
+    assert!(asked.lock().unwrap().iter().any(|x| x == "mentions name Иванов Иван-Петр"));
 }
