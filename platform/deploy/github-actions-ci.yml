@@ -46,7 +46,7 @@ jobs:
         working-directory: platform/services/osint
         run: |
           python3 -m pip install -q -r requirements.txt
-          python3 -B -m unittest -q test_service
+          python3 -B -m unittest -q test_service test_osint_modules
       - name: Collector Service на Python
         working-directory: platform/services/collector
         run: python3 -B -m unittest -q test_collector

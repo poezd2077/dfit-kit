@@ -8,3 +8,5 @@ __pycache__/
 backups/
 .venv/
 .venv-maigret/
+# Файлы для поиска модулем local.files (могут содержать персональные данные)
+services/osint/local_data/

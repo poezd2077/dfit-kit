@@ -6,7 +6,7 @@ COPY requirements.txt requirements-maigret.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
  && python3 -m venv /opt/maigret && /opt/maigret/bin/pip install --no-cache-dir -r requirements-maigret.txt
 ENV OSINT_MAIGRET_PYTHON=/opt/maigret/bin/python
-COPY service.py ./
+COPY service.py osint_modules.py ./
 COPY vendor ./vendor
 USER tip
 ENV PYTHONUNBUFFERED=1
