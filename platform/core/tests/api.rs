@@ -740,3 +740,90 @@ async fn csv_import_export_and_pdf_reports() {
     let (s, _, _) = call_raw(&app, "GET", "/api/v1/networks/2/report.pdf", &inv, "text/plain", String::new()).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "одиночный инцидент — не сеть");
 }
+
+/// Заглушка Analyzer Service с готовыми ответами.
+async fn fake_analyzer_service() -> String {
+    let extract = json!({ "success": true, "markers": ["просят код из СМС"], "indicators": [
+        { "type": "phone", "value": "8 777 123 45 67", "what": "телефон" },
+        { "type": "phone", "value": "+77771234567", "what": "телефон" },
+        { "type": "domain", "value": "HTTPS://WWW.Secure-Bank.test/login", "what": "сайт" },
+        { "type": "phone", "value": "12", "what": "телефон" } ] });
+    let score = json!({ "success": true, "score": 72, "level": "high", "reasons": [{ "points": 30, "text": "молодой домен" }] });
+    let summary = json!({ "success": true, "summary": "Сеть из 2 инцидентов." });
+    let domain = json!({ "success": true, "result": {
+        "domain": "secure-bank.test", "addresses": ["203.0.113.7"], "registered": "2026-11-10", "age_days": 6,
+        "registrar": "Example Registrar", "nameservers": ["ns1.example.net"], "status": [], "notes": [] } });
+    let stub = Router::new()
+        .route("/api/v1/text/extract", axum::routing::post(move || async move { axum::Json(extract) }))
+        .route("/api/v1/threat/score", axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            // Ядро должно передать сервису сохранённые сведения о домене.
+            let mut reply = score;
+            reply["seen_age"] = body["enrichments"]["secure-bank.test"]["age_days"].clone();
+            axum::Json(reply)
+        }))
+        .route("/api/v1/threat/summary", axum::routing::post(move || async move { axum::Json(summary) }))
+        .route("/api/v1/enrich/domain", axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["domain"], "secure-bank.test", "наружу уходит только имя сайта");
+            axum::Json(domain)
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn text_extraction_threat_score_and_domain_enrichment() {
+    let app = app().await;
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    for title in ["Звонок из банка", "Тот же сайт"] {
+        let body = json!({ "title": title, "indicators": [{ "type": "url", "value": "https://secure-bank.test/login" }] });
+        call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    }
+
+    // Без сервиса: разбора текста и оценки нет, остальное работает.
+    let (s, v) = call(&app, "POST", "/api/v1/extract", Some(&citizen), Some(json!({ "text": "звонили с 8 777 123 45 67" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((v["available"].clone(), v["indicators"].clone()), (json!(false), json!([])));
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&inv), None).await;
+    assert_eq!(v["threat"], Value::Null);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/enrich", Some(&inv), Some(json!({ "type": "domain", "value": "secure-bank.test" }))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+
+    let url = fake_analyzer_service().await;
+    assert_eq!(register_named(&app, "analyzer-service", &url).await, StatusCode::OK);
+
+    // Найденное в тексте проходит обычную проверку: формат один, повторы и мусор убраны.
+    let (_, v) = call(&app, "POST", "/api/v1/extract", Some(&citizen), Some(json!({ "text": "любой текст" }))).await;
+    assert_eq!(v["available"], true);
+    let found: Vec<(&str, &str)> = v["indicators"].as_array().unwrap().iter().map(|i| (i["type"].as_str().unwrap(), i["value"].as_str().unwrap())).collect();
+    assert_eq!(found, [("phone", "+77771234567"), ("domain", "secure-bank.test")]);
+    assert_eq!(v["markers"], json!(["просят код из СМС"]));
+    let (s, _) = call(&app, "POST", "/api/v1/extract", Some(&citizen), Some(json!({ "text": "я".repeat(20_001) }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (_, v) = call(&app, "GET", "/api/v1/incidents/1", Some(&citizen), None).await;
+    assert_eq!((v["threat"]["score"].clone(), v["threat"]["level"].clone()), (json!(72), json!("high")));
+    assert_eq!(v["threat"]["reasons"][0]["text"], "молодой домен");
+
+    // Сведения о домене запрашивает только следователь; для телефона их нет.
+    let ask = json!({ "type": "url", "value": "https://secure-bank.test/login" });
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/enrich", Some(&citizen), Some(ask.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/enrich", Some(&inv), Some(json!({ "type": "phone", "value": "+77771234567" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/enrich", Some(&inv), Some(ask)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((v["host"].clone(), v["enrichment"]["age_days"].clone()), (json!("secure-bank.test"), json!(6)));
+
+    // Сохранённые сведения видны на странице индикатора (и ссылки, и домена того же сайта) всем ролям.
+    let (_, v) = call(&app, "GET", "/api/v1/indicator?type=url&value=https%3A%2F%2Fsecure-bank.test%2Flogin", Some(&citizen), None).await;
+    assert_eq!(v["indicator"]["host"], "secure-bank.test");
+    assert_eq!(v["enrichment"]["registrar"], "Example Registrar");
+    assert_eq!(v["enrichment"]["fetched_by"], "sledovatel");
+    assert!(v["enrichment"]["fetched_at"].as_str().unwrap().len() == 19);
+
+    // Описание сети приходит от сервиса.
+    let (_, v) = call(&app, "GET", "/api/v1/networks/1", Some(&citizen), None).await;
+    assert_eq!(v["summary"], "Сеть из 2 инцидентов.");
+}

@@ -1,11 +1,13 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { get } from '../api';
+import { get, post } from '../api';
+import { useAuth } from '../auth';
+import { useToast } from '../toast';
 import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
-import { around, incidentPath, indicatorNodeId } from '../util';
+import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
 
@@ -15,6 +17,10 @@ export function IndicatorPage() {
   const value = params['*'] ?? ''; // значение может содержать «/» (ссылки), поэтому берём хвост адреса
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [checking, setChecking] = useState(false);
   const page = useQuery({
     queryKey: ['indicator', type, value],
     queryFn: () => get<IndicatorData>(`/indicator?type=${encodeURIComponent(type)}&value=${encodeURIComponent(value)}`),
@@ -25,6 +31,12 @@ export function IndicatorPage() {
   if (!page.data) return <Loading />;
   const d = page.data;
   const nodeId = indicatorNodeId(type, value);
+  const e = d.enrichment;
+  const check = async () => {
+    setChecking(true);
+    try { await post('/indicator/enrich', { type, value }); await qc.invalidateQueries(); } catch (err) { toast.error(err); } finally { setChecking(false); }
+  };
+  const or = (v: string | null | undefined) => v || <span className="dim">{t('an.unknown')}</span>;
 
   return (
     <div>
@@ -37,6 +49,7 @@ export function IndicatorPage() {
       <div className="grid g2">
         <div className="grid">
           <Panel title={t('ind.seenIn')} right={d.incidents.length}>
+            <div className="matches">
             <Table heads={['#', t('common.title'), t('common.statusCol'), t('common.created')]}>
               {d.incidents.map((i) => (
                 <tr key={i.id} className="click" onClick={() => navigate(incidentPath(i.id))}>
@@ -47,6 +60,7 @@ export function IndicatorPage() {
                 </tr>
               ))}
             </Table>
+            </div>
           </Panel>
           <Panel title={t('ind.together')} right={d.related.length}>
             {d.related.length ? (
@@ -61,6 +75,30 @@ export function IndicatorPage() {
               </Table>
             ) : <Empty>{t('ind.noRelated')}</Empty>}
           </Panel>
+          {d.indicator.host && (
+            <Panel title={`${t('an.domain')} · ${d.indicator.host}`} flush={false}>
+              {e ? (
+                <>
+                  <dl className="facts">
+                    <dt>{t('an.registered')}</dt>
+                    <dd>{e.registered ? <>{e.registered} · {t('an.age', { n: e.age_days })}{e.age_days != null && e.age_days < 30 && <> <span className="tag hit">{t('an.young')}</span></>}</> : or(null)}</dd>
+                    <dt>{t('an.expires')}</dt><dd>{or(e.expires)}</dd>
+                    <dt>{t('an.registrar')}</dt><dd>{or(e.registrar)}</dd>
+                    <dt>{t('an.nameservers')}</dt><dd className="mono wrap">{or(e.nameservers.join(', '))}</dd>
+                    <dt>{t('an.addresses')}</dt><dd className="mono wrap">{or(e.addresses.join(', '))}</dd>
+                  </dl>
+                  {e.notes.map((n) => <p className="note" key={n}>{n}</p>)}
+                  <p className="note">{t('an.fetched', { who: e.fetched_by ?? '—', when: e.fetched_at })}</p>
+                </>
+              ) : <p className="dim" style={{ marginTop: 0 }}>{t('an.notChecked')}</p>}
+              {isStaff(user?.role) && (
+                <>
+                  <div className="actions"><button className="ghost" disabled={checking} onClick={() => void check()}>{checking ? t('an.checking') : e ? t('an.recheck') : t('an.check')}</button></div>
+                  <p className="note">{t('an.checkHint')}</p>
+                </>
+              )}
+            </Panel>
+          )}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>
         </div>
         <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>

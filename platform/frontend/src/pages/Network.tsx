@@ -18,7 +18,7 @@ export default function NetworkPage() {
   const { data, error } = useQuery({ queryKey: ['network', id], queryFn: () => get<NetworkDetail>('/networks/' + id) });
   if (error) return <ErrorPanel error={error} />;
   if (!data) return <Loading />;
-  const { network: net, incidents, indicators, graph, source } = data;
+  const { network: net, incidents, indicators, graph, source, summary } = data;
   const scored = source === 'graph-service';
   return (
     <div>
@@ -34,7 +34,13 @@ export default function NetworkPage() {
         )}
       </div>
       <p className="note" style={{ margin: '0 0 12px' }}>{scored ? t('net.byEngine') : t('net.byCore')}</p>
-      <div className="grid g2">
+      {summary && (
+        <Panel title={t('an.summary')} flush={false}>
+          <p style={{ margin: 0 }}>{summary}</p>
+          <p className="note">{t('an.summaryNote')}</p>
+        </Panel>
+      )}
+      <div className="grid g2" style={{ marginTop: summary ? 12 : 0 }}>
         <div className="grid">
           <Panel title={t('net.indicators')} right={indicators.length}>
             <Table heads={[t('common.typeCol'), t('common.value'), { text: t('net.incidents'), num: true },

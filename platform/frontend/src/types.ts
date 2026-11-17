@@ -31,6 +31,14 @@ export interface IncidentDetail {
   incident: Incident; indicators: Indicator[]; matches: Match[]; matches_source: 'search-service' | 'core';
   network: { id: number; incidents: number } | null;
   timeline: TimelineEvent[];
+  threat: Threat | null;
+}
+export interface Threat { score: number; level: 'low' | 'medium' | 'high'; reasons: { points: number; text: string }[] }
+export interface Extracted { available: boolean; indicators: (IndicatorInput & { what?: string })[]; markers: string[] }
+export interface Enrichment {
+  domain: string; addresses: string[]; registered: string | null; expires: string | null; age_days: number | null;
+  registrar: string | null; nameservers: string[]; status: string[]; notes: string[];
+  fetched_at: string; fetched_by: string | null;
 }
 export interface CaseInput { title: string; description: string; indicators: IndicatorInput[] }
 export interface RequestRow {
@@ -52,7 +60,8 @@ export interface SearchResult {
   indicators: { type: IndicatorType; value: string; incidents: number }[];
 }
 export interface IndicatorPage {
-  indicator: { type: IndicatorType; value: string; sha256: string };
+  indicator: { type: IndicatorType; value: string; sha256: string; host: string | null };
+  enrichment: Enrichment | null;
   incidents: { id: number; title: string; status: IncidentStatus; created_at: string }[];
   related: { type: IndicatorType; value: string; incidents: number }[];
 }
@@ -79,5 +88,6 @@ export interface NetworkDetail {
   indicators: NetworkIndicator[];
   graph: GraphData;
   source: AnalysisSource;
+  summary: string | null;
 }
 export interface PathResult { path: GraphNode[] | null; source: AnalysisSource }

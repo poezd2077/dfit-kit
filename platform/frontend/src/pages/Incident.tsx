@@ -30,7 +30,7 @@ export function IncidentPage() {
 
   if (detail.error) return <ErrorPanel error={detail.error} />;
   if (!detail.data) return <Loading />;
-  const { incident: inc, indicators, matches, matches_source: source, network, timeline } = detail.data;
+  const { incident: inc, indicators, matches, matches_source: source, network, timeline, threat } = detail.data;
 
   const run = async (fn: () => Promise<unknown>) => {
     try { await fn(); await qc.invalidateQueries(); } catch (e) { toast.error(e); }
@@ -135,6 +135,17 @@ export function IncidentPage() {
           </Panel>
         </div>
         <div className="grid">
+          {threat && (
+            <Panel title={t('an.threat')} right={<span className={'tag threat-' + threat.level}>{t('an.level.' + threat.level)} · {threat.score}</span>}>
+              <div className="threat">
+                <div className="meter" role="img" aria-label={`${t('an.threat')}: ${threat.score} / 100`}><i className={'threat-' + threat.level} style={{ width: threat.score + '%' }} /></div>
+                {threat.reasons.length ? (
+                  <ul>{threat.reasons.map((r, n) => <li key={n}><span className="mono dim">{r.points ? '+' + r.points : '·'}</span> {r.text}</li>)}</ul>
+                ) : <p className="dim">{t('an.noReasons')}</p>}
+                <p className="note">{t('an.threatNote')}</p>
+              </div>
+            </Panel>
+          )}
           <Panel title={t('inc.matches')} right={matches.length}>
             <div className="matches">
             {matches.length ? matches.map((m) => (

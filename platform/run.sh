@@ -60,6 +60,7 @@ case "$mode" in
     shift
     psql_db tip -c "DROP DATABASE IF EXISTS tip_test" -c "CREATE DATABASE tip_test"
     TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
+    (cd services/analyzer && python3 -B -m unittest -q test_analysis)
     (cd frontend && { [ -d node_modules ] || npm ci --no-fund --no-audit; } && npm run typecheck && npm test); exit $? ;;
   import-sqlite)
     src="${2:-data/tip.db}"
@@ -103,6 +104,7 @@ if [ "$mode" != "core" ]; then
   "$BIN/tip-hash-service" & pids+=($!)
   "$BIN/tip-search-service" & pids+=($!)
   "$BIN/tip-graph-service" & pids+=($!)
+  python3 services/analyzer/service.py & pids+=($!)
 fi
 
 if [ "$mode" = "demo" ]; then

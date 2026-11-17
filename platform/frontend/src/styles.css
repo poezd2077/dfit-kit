@@ -238,3 +238,17 @@ button:disabled { opacity: .4; cursor: default; }
 .bell .drop .unread { border-left: 2px solid var(--accent); }
 .bell .drop time { display: block; color: var(--dim); font: 10px var(--mono); }
 .import-errors { margin: 8px 0 0; padding-left: 18px; color: var(--bad); font-size: 12px; }
+
+/* оценка угрозы и разбор текста */
+.tag.threat-low { color: var(--ok); border-color: var(--ok); }
+.tag.threat-medium { color: var(--warn); border-color: var(--warn); }
+.tag.threat-high { color: #000; background: var(--bad); border-color: var(--bad); }
+.threat { padding: 12px; }
+.threat .meter { height: 6px; background: var(--line); }
+.threat .meter i { display: block; height: 100%; }
+.threat .meter i.threat-low { background: var(--ok); }
+.threat .meter i.threat-medium { background: var(--warn); }
+.threat .meter i.threat-high { background: var(--bad); }
+.threat ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.threat li .mono { display: inline-block; min-width: 30px; }
+.note.markers { color: var(--warn); }

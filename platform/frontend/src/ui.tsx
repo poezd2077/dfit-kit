@@ -1,8 +1,10 @@
 // Общие кусочки интерфейса: панель, таблица, метки, форма случая.
 import { Component, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { post } from './api';
+import { useToast } from './toast';
 import { useTranslation } from 'react-i18next';
-import type { CaseInput, IncidentStatus, IndicatorInput, IndicatorType, Priority, RequestStatus, ServiceStatus } from './types';
+import type { CaseInput, Extracted, IncidentStatus, IndicatorInput, IndicatorType, Priority, RequestStatus, ServiceStatus } from './types';
 import { INDICATOR_TYPES, indicatorPath } from './util';
 
 export function Panel({ title, right, flush = true, children }: { title: ReactNode; right?: ReactNode; flush?: boolean; children: ReactNode }) {
@@ -96,6 +98,22 @@ export function CaseForm({ submitLabel, onSubmit }: { submitLabel: string; onSub
   const [description, setDescription] = useState('');
   const [rows, setRows] = useIndicatorRows();
   const [busy, setBusy] = useState(false);
+  const [found, setFound] = useState<string[] | null>(null);
+  const toast = useToast();
+  // Разбор текста: найденные телефоны, сайты и почта добавляются в строки индикаторов.
+  const extract = async () => {
+    setBusy(true);
+    try {
+      const r = await post<Extracted>('/extract', { text: `${title}\n${description}` });
+      if (!r.available) { toast.show(t('an.unavailable'), true); return; }
+      const have = new Set(rows.map((x) => x.type + ':' + x.value.trim().toLowerCase()));
+      const fresh = r.indicators.filter((i) => !have.has(i.type + ':' + i.value.toLowerCase()));
+      const kept = rows.filter((x) => x.value.trim());
+      if (fresh.length) setRows([...kept, ...fresh.map((i) => ({ ...addIndicatorRow([])[0], type: i.type, value: i.value }))]);
+      setFound(r.markers);
+      toast.show(r.indicators.length ? t('an.extracted', { n: r.indicators.length }) : t('an.nothing'));
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -104,7 +122,7 @@ export function CaseForm({ submitLabel, onSubmit }: { submitLabel: string; onSub
         title, description,
         indicators: rows.filter((r) => r.value.trim()).map(({ type, value }) => ({ type, value })),
       });
-      setTitle(''); setDescription(''); setRows(freshIndicatorRows());
+      setTitle(''); setDescription(''); setRows(freshIndicatorRows()); setFound(null);
     } catch { /* ошибку показывает вызывающий */ } finally { setBusy(false); }
   };
   return (
@@ -113,6 +131,12 @@ export function CaseForm({ submitLabel, onSubmit }: { submitLabel: string; onSub
       <input id="case-title" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
       <label htmlFor="case-descr">{t('common.description')}</label>
       <textarea id="case-descr" value={description} onChange={(e) => setDescription(e.target.value)} />
+      <div className="actions" style={{ marginTop: 8 }}>
+        <button type="button" className="ghost" disabled={busy || !(title + description).trim()} onClick={() => void extract()}>{t('an.extract')}</button>
+      </div>
+      {found && found.length > 0 && (
+        <p className="note markers"><b>{t('an.markers')}:</b> {found.join('; ')}</p>
+      )}
       <label>{t('form.indicators')}</label>
       <IndicatorRows rows={rows} onChange={setRows} />
       <div className="actions">

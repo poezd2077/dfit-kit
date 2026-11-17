@@ -75,5 +75,16 @@ services:
       TIP_CORE_URL: http://core:8080
       TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
 
+  analyzer:
+    profiles: ["app"]
+    build: services/analyzer
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8104
+      SERVICE_URL: http://analyzer:8104
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+
 volumes:
   pgdata:

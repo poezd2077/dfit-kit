@@ -872,6 +872,21 @@ async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiError> {
         let size = analysis.clusters.iter().find(|c| c.id == *net)?.incidents.len();
         (size > 1).then(|| json!({ "id": net, "incidents": size }))
     });
+
+    // Оценка угрозы по правилам (Analyzer Service). Сервиса нет — оценки нет.
+    let hosts: Vec<String> = indicators.iter().filter_map(|i| host_of(i["type"].as_str()?, i["value"].as_str()?)).collect();
+    let known = load_enrichments(&st.db, &hosts).await?;
+    let case = json!({
+        "title": incident["title"],
+        "description": incident["description"],
+        "indicators": indicators.iter().map(|i| json!({ "type": i["type"], "value": i["value"] })).collect::<Vec<_>>(),
+        "matches": matches.iter().map(|m| json!({ "confidence": m["confidence"] })).collect::<Vec<_>>(),
+        "network_size": network.as_ref().map(|n| n["incidents"].clone()),
+        "enrichments": known,
+    });
+    let threat = call_service(st, "analyzer-service", "/threat/score", &case)
+        .await
+        .map(|v| json!({ "score": v["score"], "level": v["level"], "reasons": v["reasons"] }));
     Ok(json!({
         "success": true,
         "incident": incident,
@@ -880,6 +895,7 @@ async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiError> {
         "matches_source": source,
         "network": network,
         "timeline": timeline,
+        "threat": threat,
     }))
 }
 
@@ -2098,11 +2114,18 @@ async fn indicator_page(State(st): State<AppState>, _user: AuthUser, Query(p): Q
         .into_iter()
         .map(|(kind, value, count)| json!({ "type": kind, "value": value, "incidents": count }))
         .collect();
+    // Сохранённые сведения о домене, если следователь их уже запрашивал.
+    let host = host_of(&p.kind, &p.value);
+    let enrichment = match &host {
+        Some(h) => load_enrichments(&st.db, std::slice::from_ref(h)).await?.get(h).cloned(),
+        None => None,
+    };
     ok(json!({
         "success": true,
-        "indicator": { "type": p.kind, "value": p.value, "sha256": sha },
+        "indicator": { "type": p.kind, "value": p.value, "sha256": sha, "host": host },
         "incidents": incidents,
         "related": related,
+        "enrichment": enrichment,
     }))
 }
 
@@ -2140,6 +2163,103 @@ async fn graph(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
         "success": true, "nodes": nodes, "edges": edges, "truncated": truncated,
         "networks_source": analysis.source,
     }))
+}
+
+// ---------- разбор текста и обогащение (Analyzer Service) ----------
+
+/// Имя сайта из домена или ссылки; для остальных типов — ничего.
+fn host_of(kind: &str, value: &str) -> Option<String> {
+    if kind != "domain" && kind != "url" {
+        return None;
+    }
+    normalize("domain", value).ok()
+}
+
+/// Сохранённые сведения о доменах: хост -> данные с датой запроса.
+async fn load_enrichments(db: &PgPool, hosts: &[String]) -> Result<serde_json::Map<String, Value>, ApiError> {
+    let mut out = serde_json::Map::new();
+    if hosts.is_empty() {
+        return Ok(out);
+    }
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT e.host, e.data, {fetched}, u.username FROM enrichments e
+         LEFT JOIN users u ON u.id = e.fetched_by WHERE e.host = ANY($1)",
+        fetched = ts("e.fetched_at")
+    ))
+    .bind(hosts)
+    .fetch_all(db)
+    .await?;
+    for (host, data, fetched_at, by) in rows {
+        let mut v: Value = serde_json::from_str(&data).unwrap_or_else(|_| json!({}));
+        v["fetched_at"] = json!(fetched_at);
+        v["fetched_by"] = json!(by);
+        out.insert(host, v);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct ExtractIn {
+    text: String,
+}
+
+/// Находит в тексте жалобы телефоны, сайты, почту, ники и карты.
+async fn extract_indicators(State(st): State<AppState>, _user: AuthUser, ApiJson(e): ApiJson<ExtractIn>) -> ApiResult {
+    if e.text.chars().count() > 20_000 {
+        return Err(ApiError::bad("Текст: не длиннее 20 000 символов"));
+    }
+    let Some(v) = call_service(&st, "analyzer-service", "/text/extract", &json!({ "text": e.text })).await else {
+        // Без сервиса ядро текст не разбирает: индикаторы можно ввести руками.
+        return ok(json!({ "success": true, "available": false, "indicators": [], "markers": [] }));
+    };
+    // Найденное проходит ту же проверку, что и введённое руками; непригодное отбрасываем.
+    let mut seen = HashSet::new();
+    let indicators: Vec<Value> = v["indicators"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|i| {
+                    let kind = i["type"].as_str()?;
+                    let value = normalize(kind, i["value"].as_str()?).ok()?;
+                    seen.insert((kind.to_string(), value.clone()))
+                        .then(|| json!({ "type": kind, "value": value, "what": i["what"] }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ok(json!({ "success": true, "available": true, "indicators": indicators, "markers": v["markers"] }))
+}
+
+#[derive(Deserialize)]
+struct EnrichIn {
+    #[serde(rename = "type")]
+    kind: String,
+    value: String,
+}
+
+/// Запрашивает сведения о домене во внешних источниках (DNS, RDAP) и сохраняет их.
+/// Только по явной просьбе следователя: наружу уходит имя домена.
+async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e): ApiJson<EnrichIn>) -> ApiResult {
+    user.require_staff()?;
+    let host = host_of(&e.kind, &e.value).ok_or_else(|| ApiError::bad("Сведения есть только для доменов и ссылок"))?;
+    let body = json!({ "domain": host });
+    let v = call_service_within(&st, "analyzer-service", "/enrich/domain", &body, Duration::from_secs(25))
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "Analyzer Service недоступен"))?;
+    let data = v["result"].clone();
+    let mut db = st.db.acquire().await?;
+    sqlx::query(
+        "INSERT INTO enrichments (host, data, fetched_by) VALUES ($1, $2, $3)
+         ON CONFLICT (host) DO UPDATE SET data = excluded.data, fetched_by = excluded.fetched_by, fetched_at = now()",
+    )
+    .bind(&host)
+    .bind(data.to_string())
+    .bind(user.id)
+    .execute(&mut *db)
+    .await?;
+    audit(&mut db, Some(user.id), "indicator.enrich", &host).await;
+    let stored = load_enrichments(&st.db, std::slice::from_ref(&host)).await?;
+    ok(json!({ "success": true, "host": host, "enrichment": stored.get(&host) }))
 }
 
 // ---------- сети мошенников (Graph Engine) ----------
@@ -2361,8 +2481,30 @@ async fn get_network(State(st): State<AppState>, _user: AuthUser, Path(id): Path
     nodes.extend(degree.into_iter().map(|(id, (kind, value, d))| {
         json!({ "id": id, "kind": "indicator", "type": kind, "label": value, "degree": d })
     }));
+    // Описание сети словами — шаблон из Analyzer Service, не вывод ИИ.
+    let bridges_to: Vec<i64> = {
+        let mut nets: Vec<i64> = analysis
+            .bridges
+            .iter()
+            .filter_map(|b| b["networks"].as_array())
+            .filter(|nets| nets.iter().any(|n| n.as_i64() == Some(cluster.id)))
+            .flat_map(|nets| nets.iter().filter_map(Value::as_i64))
+            .filter(|n| *n != cluster.id)
+            .collect();
+        nets.sort_unstable();
+        nets.dedup();
+        nets
+    };
+    let facts = json!({
+        "title": title, "incidents": cluster.incidents.len(), "open": open,
+        "indicators": cluster.indicators, "bridges_to": bridges_to,
+    });
+    let summary = call_service(&st, "analyzer-service", "/threat/summary", &facts)
+        .await
+        .and_then(|v| v["summary"].as_str().map(String::from));
     ok(json!({
         "success": true,
+        "summary": summary,
         "network": { "id": cluster.id, "title": title, "incidents": cluster.incidents.len(), "open": open },
         "incidents": incidents,
         "indicators": cluster.indicators,
@@ -2492,6 +2634,8 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/stats", get(stats))
         .route("/search", get(search))
         .route("/indicator", get(indicator_page))
+        .route("/indicator/enrich", post(enrich_indicator))
+        .route("/extract", post(extract_indicators))
         .route("/graph", get(graph))
         .route("/networks", get(list_networks))
         .route("/networks/{id}", get(get_network))

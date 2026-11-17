@@ -91,6 +91,17 @@ export const ru = {
     merged_into: 'Влит в инцидент #{{body}}', merged_from: 'В него влит инцидент #{{body}}',
   },
   notif: { title: 'Уведомления', empty: 'Уведомлений нет.', open: 'Уведомления, непрочитанных: {{n}}' },
+  an: {
+    extract: 'Найти индикаторы в тексте', extracted: 'Найдено в тексте: {{n}}', nothing: 'В тексте не нашлось телефонов, сайтов и почты.',
+    unavailable: 'Разбор текста сейчас недоступен: введите индикаторы вручную.', markers: 'Приёмы мошенников в тексте',
+    threat: 'Оценка угрозы', level: { low: 'низкая', medium: 'средняя', high: 'высокая' }, noReasons: 'Признаков угрозы по правилам не найдено.',
+    threatNote: 'Оценка считается по правилам и только подсказывает, с чего начать. Решение принимает следователь.',
+    domain: 'Сведения о сайте', check: 'Проверить сайт', recheck: 'Проверить заново', checking: 'Проверяю…',
+    checkHint: 'Имя сайта будет отправлено во внешние справочники доменов (DNS и RDAP). Больше ничего наружу не уходит.',
+    notChecked: 'Сайт ещё не проверяли.', registered: 'Зарегистрирован', age: '{{n}} дн. назад', young: 'моложе месяца', expires: 'Оплачен до',
+    registrar: 'Регистратор', nameservers: 'Серверы имён', addresses: 'IP-адреса', unknown: 'нет данных', fetched: 'Проверил {{who}}, {{when}} UTC',
+    summary: 'Коротко о сети', summaryNote: 'Описание составлено по шаблону из данных сети, без ИИ.',
+  },
   audit: { title: 'Журнал действий', last: 'последние 100', events: 'События', time: 'Время (UTC)', user: 'Пользователь', action: 'Действие', details: 'Детали' },
 };
 
@@ -188,6 +199,17 @@ export const en: Dict = {
     merged_into: 'Merged into incident #{{body}}', merged_from: 'Incident #{{body}} merged into this one',
   },
   notif: { title: 'Notifications', empty: 'No notifications.', open: 'Notifications, unread: {{n}}' },
+  an: {
+    extract: 'Find indicators in the text', extracted: 'Found in the text: {{n}}', nothing: 'No phones, sites or emails found in the text.',
+    unavailable: 'Text analysis is unavailable right now: enter indicators manually.', markers: 'Fraud tactics in the text',
+    threat: 'Threat score', level: { low: 'low', medium: 'medium', high: 'high' }, noReasons: 'The rules found no signs of a threat.',
+    threatNote: 'The score is rule-based and only suggests where to start. The investigator decides.',
+    domain: 'About the site', check: 'Check the site', recheck: 'Check again', checking: 'Checking…',
+    checkHint: 'The site name will be sent to external domain directories (DNS and RDAP). Nothing else leaves the platform.',
+    notChecked: 'The site has not been checked yet.', registered: 'Registered', age: '{{n}} days ago', young: 'less than a month old', expires: 'Paid until',
+    registrar: 'Registrar', nameservers: 'Name servers', addresses: 'IP addresses', unknown: 'no data', fetched: 'Checked by {{who}}, {{when}} UTC',
+    summary: 'The network in brief', summaryNote: 'The description is built from a template over the network data, without AI.',
+  },
   audit: { title: 'Audit log', last: 'last 100', events: 'Events', time: 'Time (UTC)', user: 'User', action: 'Action', details: 'Details' },
 };
 
@@ -283,5 +305,16 @@ export const kk: Dict = {
     merged_into: '#{{body}} оқиғасына қосылды', merged_from: 'Бұған #{{body}} оқиғасы қосылды',
   },
   notif: { title: 'Хабарландырулар', empty: 'Хабарландырулар жоқ.', open: 'Хабарландырулар, оқылмағаны: {{n}}' },
+  an: {
+    extract: 'Мәтіннен индикаторларды табу', extracted: 'Мәтіннен табылды: {{n}}', nothing: 'Мәтіннен телефон, сайт немесе пошта табылмады.',
+    unavailable: 'Мәтінді талдау қазір қолжетімсіз: индикаторларды қолмен енгізіңіз.', markers: 'Мәтіндегі алаяқтық тәсілдері',
+    threat: 'Қауіп бағасы', level: { low: 'төмен', medium: 'орташа', high: 'жоғары' }, noReasons: 'Ережелер бойынша қауіп белгілері табылмады.',
+    threatNote: 'Баға ережелер бойынша есептеледі және неден бастау керегін ғана көрсетеді. Шешімді тергеуші қабылдайды.',
+    domain: 'Сайт туралы мәлімет', check: 'Сайтты тексеру', recheck: 'Қайта тексеру', checking: 'Тексерілуде…',
+    checkHint: 'Сайт атауы сыртқы домен анықтамалықтарына (DNS және RDAP) жіберіледі. Басқа ештеңе сыртқа шықпайды.',
+    notChecked: 'Сайт әлі тексерілген жоқ.', registered: 'Тіркелген', age: '{{n}} күн бұрын', young: 'бір айға толмаған', expires: 'Төленген мерзімі',
+    registrar: 'Тіркеуші', nameservers: 'Атаулар серверлері', addresses: 'IP-мекенжайлар', unknown: 'дерек жоқ', fetched: '{{who}} тексерді, {{when}} UTC',
+    summary: 'Желі туралы қысқаша', summaryNote: 'Сипаттама желі деректерінен үлгі бойынша жасалған, ЖИ қолданылмаған.',
+  },
   audit: { title: 'Әрекеттер журналы', last: 'соңғы 100', events: 'Оқиғалар', time: 'Уақыт (UTC)', user: 'Пайдаланушы', action: 'Әрекет', details: 'Мәліметтер' },
 };
