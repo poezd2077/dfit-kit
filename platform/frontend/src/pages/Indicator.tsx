@@ -9,6 +9,7 @@ import type { GraphData, IndicatorPage as IndicatorData, IndicatorType } from '.
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
 import { IndicatorOsintPanel, OSINT_TYPES } from '../IndicatorOsint';
 import { UsernamePanel } from '../UsernameOsint';
+import { UsernameCandidatesPanel } from '../UsernameCandidates';
 import { sourceLabel } from './Findings';
 import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
 
@@ -117,6 +118,7 @@ export function IndicatorPage() {
               </ul>
             </Panel>
           )}
+          {(type === 'name' || type === 'username') && <UsernameCandidatesPanel type={type} value={d.indicator.value} canCheck={isStaff(user?.role)} />}
           {type === 'username' && <UsernamePanel value={d.indicator.value} data={d.username_osint} canCheck={isStaff(user?.role)} />}
           {OSINT_TYPES.includes(type) && <IndicatorOsintPanel type={type} value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>

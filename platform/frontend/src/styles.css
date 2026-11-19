@@ -298,3 +298,5 @@ ul.mentions .note { margin: 4px 0 0; }
 input.narrow { max-width: 130px; }
 .row.tabs { flex-wrap: wrap; align-items: center; }
 .row.tabs select { max-width: 260px; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+button.small { padding: 2px 8px; font-size: 11px; }

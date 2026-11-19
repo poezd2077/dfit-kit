@@ -465,3 +465,83 @@ class SocialMediaSearchModule(WebCascadeSearchModule):
 
     def _build_search_targets(self, q):
         return [f"{prefix} {q}" for prefix, _ in SOCIAL_SITES] + [f'"{q}"']
+
+
+# ---------- история сайта в веб-архивах: urx (hahwul/urx, MIT) ----------
+
+import json as _json  # noqa: E402
+import os as _os  # noqa: E402
+import shutil as _shutil  # noqa: E402
+
+URX_LIMIT_S = 300
+ARCHIVE_PROVIDERS = "wayback,cc,otx"
+
+
+def urx_binary():
+    """urx ставит ./run.sh (cargo install urx); путь можно задать OSINT_URX."""
+    for cand in (_os.environ.get("OSINT_URX", ""), str(Path.home() / ".cargo" / "bin" / "urx"), _shutil.which("urx") or ""):
+        if cand and Path(cand).is_file() and _os.access(cand, _os.X_OK):
+            return cand
+    return None
+
+
+def urx_argv(binary, domain):
+    # Только архивы (Wayback Machine, Common Crawl, AlienVault OTX). Сам сайт не открываем:
+    # без robots.txt и sitemap.xml — на фишинговый сайт с нашего адреса не ходим. Без кэша urx:
+    # результат хранит платформа.
+    return [binary, domain, "--providers", ARCHIVE_PROVIDERS, "--exclude-robots", "--exclude-sitemap",
+            "-f", "jsonl", "--no-progress", "--no-color", "--no-cache", "--timeout", "120", "--retries", "1",
+            "--max-time", str(URX_LIMIT_S - 20)]
+
+
+class UrxArchiveModule(BaseModule):
+    name = "archive.urx"
+    title = "История сайта в веб-архивах (urx: Wayback Machine, Common Crawl, OTX)"
+    target_types = frozenset({TargetType.DOMAIN})
+    limitations = (
+        "Адреса взяты из веб-архивов: страница могла давно исчезнуть или смениться владельцем домена",
+        "Архивы хранят не всё: отсутствие адреса не значит, что его не было",
+        "Сам сайт не открывается — запросы идут только в архивы",
+    )
+
+    def availability(self, settings):
+        return Availability(True) if urx_binary() else Availability(False, "не установлен urx (./run.sh ставит его через cargo)")
+
+    def applicability(self, target, settings):
+        return None
+
+    async def run(self, target, ctx):
+        out = ModuleOutput()
+        if not ctx.net.enabled:
+            out.limitations.append("Сетевой доступ отключён в контексте")
+            return out
+        domain = _target_to_string(target).lower().removeprefix("www.")
+        proc = await asyncio.create_subprocess_exec(
+            *urx_argv(urx_binary(), domain), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), URX_LIMIT_S)
+        except TimeoutError:
+            proc.kill()
+            out.errors.append("urx не уложился в %d секунд" % URX_LIMIT_S)
+            return out
+        if proc.returncode != 0:
+            out.errors.append("urx завершился с ошибкой: %s" % stderr.decode("utf-8", "replace").strip()[-300:])
+            return out
+        urls = []
+        for line in stdout.decode("utf-8", "replace").splitlines():
+            try:
+                u = _json.loads(line).get("url", "")
+            except ValueError:
+                continue
+            if u.startswith(("http://", "https://")) and u not in urls:
+                urls.append(u)
+        for u in urls[:MAX_FINDINGS_PER_MODULE]:
+            out.findings.append(self.finding(
+                target, self.name, u, Confidence.CONFIRMED, "веб-архивы (urx)",
+                "https://web.archive.org/web/*/" + u, "Адрес записан в веб-архиве: так страница выглядела в прошлом"))
+        if len(urls) > MAX_FINDINGS_PER_MODULE:
+            out.limitations.append(f"Показаны первые {MAX_FINDINGS_PER_MODULE} адресов из {len(urls)}")
+        if not urls:
+            out.limitations.append("В архивах не найдено адресов этого сайта")
+        return out

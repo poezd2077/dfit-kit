@@ -118,6 +118,25 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("Иванов Иван Иванович", got)
         self.assertFalse(any("-" in g and g[0].isdigit() for g in got), "казахстанская запись — только для номеров")
 
+    def test_username_candidates_from_names_and_nicks(self):
+        r = service.handle_username_candidates({"type": "name", "value": "Иванов Иван Иванович"})
+        names = [c["username"] for c in r["candidates"]]
+        for u in ("ivan.ivanov", "i_ivanov", "ivanovivan", "iiivanov"):
+            self.assertIn(u, names)
+        r = service.handle_username_candidates({"type": "username", "value": "@Bank_Support_KZ"})
+        names = [c["username"] for c in r["candidates"]]
+        self.assertIn("bank_suport_kz", names)
+        self.assertIn("b4nk_support_kz", names)
+        self.assertNotIn("bank_support_kz", names, "сам ник — не вариант")
+        r = service.handle_username_candidates({"type": "username", "value": "prize_1"})
+        names = [c["username"] for c in r["candidates"]]
+        self.assertIn("prize_l", names, "1 → l — настоящий двойник")
+        self.assertNotIn("prize_i", names, "заглавная I в нижнем регистре — уже не двойник")
+        self.assertLessEqual(len(names), 40)
+        self.assertTrue(all(service.USERNAME_RE.match(u) for u in names))
+        with self.assertRaises(ValueError):
+            service.handle_username_candidates({"type": "phone", "value": "+77071234567"})
+
     def test_mentions_through_a_search_provider(self):
         web = ThreadingHTTPServer(("127.0.0.1", 0), FakeWeb)
         threading.Thread(target=web.serve_forever, daemon=True).start()

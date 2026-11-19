@@ -1058,6 +1058,14 @@ async fn fake_osint_service(asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>
                   "value": { "url": "https://ads.test/1", "title": "Объявление" }, "confidence": "medium" } ],
                 "limitations": [], "errors": [], "ran": ["mentions.phone"], "skipped": [], "hidden_ephemeral": 1 }))
         }))
+        .route("/api/v1/username/candidates", axum::routing::post(|axum::Json(b): axum::Json<Value>| async move {
+            let list = if b["type"] == "name" {
+                json!([{ "username": "ivan.ivanov", "how": "имя.фамилия" }, { "username": "bank_support_kz", "how": "для теста — уже в базе" }])
+            } else {
+                json!([{ "username": "bank_suport_kz", "how": "двойник" }])
+            };
+            axum::Json(json!({ "success": true, "candidates": list }))
+        }))
         .route("/api/v1/username/check", axum::routing::post(|axum::Json(b): axum::Json<Value>| async move {
             axum::Json(json!({ "success": true, "username": b["username"], "sites_checked": 500, "errors": [], "limitations": ["Совпадает только имя"],
                 "findings": [{ "module": "local.files", "attribute": "local.files", "value": "phone=+7707; Строка=2", "confidence": "confirmed", "source": "/data/leads.csv", "url": "file:///data/leads.csv" }],
@@ -1356,6 +1364,8 @@ async fn emails_and_full_names_are_checked_too() {
     let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "name", "value": "Петров Пётр" }))).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "чужое ФИО не проверяется");
     let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "url", "value": "https://x.test" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "ссылки нет в базе");
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "other", "value": "x" }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "name", "value": "иванов иван-петр" }))).await;
     assert_eq!((s, v["started"].clone()), (StatusCode::OK, json!(true)));
@@ -1370,4 +1380,81 @@ async fn emails_and_full_names_are_checked_too() {
     }
     assert_eq!(done["osint"]["mentions_by"], "sledovatel");
     assert!(asked.lock().unwrap().iter().any(|x| x == "mentions name Иванов Иван-Петр"));
+}
+
+#[tokio::test]
+async fn username_candidates_are_built_from_database_values_only() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (_admin, inv, citizen) = three_roles(&app).await;
+    let body = json!({ "title": "Звонок", "indicators": [{ "type": "name", "value": "Иванов Иван" }, { "type": "username", "value": "bank_support_kz" }] });
+    assert_eq!(call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await.0, StatusCode::CREATED);
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = fake_osint_service(asked).await;
+    assert_eq!(register_named(&app, "osint-service", &url).await, StatusCode::OK);
+
+    // Варианты — только для ФИО и ников из базы и только следователю.
+    let from_name = json!({ "type": "name", "value": "иванов иван" });
+    assert_eq!(call(&app, "POST", "/api/v1/indicator/username-candidates", Some(&citizen), Some(from_name.clone())).await.0, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username-candidates", Some(&inv), Some(json!({ "type": "name", "value": "Петров Пётр" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username-candidates", Some(&inv), Some(json!({ "type": "phone", "value": "+77071234567" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/username-candidates", Some(&inv), Some(from_name)).await;
+    assert_eq!(s, StatusCode::OK);
+    let c = v["candidates"].as_array().unwrap();
+    assert_eq!((c[0]["username"].clone(), c[0]["incidents"].clone()), (json!("ivan.ivanov"), json!(0)));
+    assert_eq!(c[1]["incidents"], 1, "вариант, который уже есть в базе, помечен");
+    assert_eq!(c[0]["check"]["result"], Value::Null);
+
+    // Вариант, которого нет в базе, проверяется только вместе с исходным ФИО из базы.
+    let (s, _) = call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(json!({ "value": "ivan.ivanov" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let wrong = json!({ "value": "ivan.ivanov", "from_type": "name", "from_value": "Петров Пётр" });
+    assert_eq!(call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(wrong)).await.0, StatusCode::NOT_FOUND);
+    let not_candidate = json!({ "value": "someone_else", "from_type": "name", "from_value": "Иванов Иван" });
+    assert_eq!(call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(not_candidate)).await.0, StatusCode::NOT_FOUND);
+    let ok_body = json!({ "value": "ivan.ivanov", "from_type": "name", "from_value": "Иванов Иван" });
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/username", Some(&inv), Some(ok_body)).await;
+    assert_eq!((s, v["started"].clone()), (StatusCode::OK, json!(true)));
+    let mut checked = false;
+    for _ in 0..50 {
+        let (_, v) = call(&app, "POST", "/api/v1/indicator/username-candidates", Some(&inv), Some(json!({ "type": "name", "value": "Иванов Иван" }))).await;
+        if !v["candidates"][0]["check"]["result"].is_null() {
+            assert_eq!(v["candidates"][0]["check"]["result"]["profiles"][0]["url"], "https://github.com/ivan.ivanov");
+            checked = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(checked, "результат проверки варианта виден в списке вариантов");
+    let (_, v) = call(&app, "GET", "/api/v1/audit", Some(&_admin), None).await;
+    assert!(v["entries"].as_array().unwrap().iter().any(|e| e["details"].as_str().unwrap_or("").contains("вариант из name Иванов Иван")));
+}
+
+#[tokio::test]
+async fn sites_and_links_get_archive_history() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (_admin, inv, _citizen) = three_roles(&app).await;
+    let body = json!({ "title": "Фишинг", "indicators": [{ "type": "url", "value": "https://www.kaspiy.test/login" }] });
+    assert_eq!(call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await.0, StatusCode::CREATED);
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = fake_osint_service(asked.clone()).await;
+    assert_eq!(register_named(&app, "osint-service", &url).await, StatusCode::OK);
+    // Ссылка проверяется по своему сайту; сайт не разбирается в фоне — только по кнопке.
+    assert_eq!(tip_core::osint_tick(&st).await.unwrap(), (0, 0));
+    let (s, v) = call(&app, "POST", "/api/v1/indicator/osint", Some(&inv), Some(json!({ "type": "url", "value": "https://www.kaspiy.test/login" }))).await;
+    assert_eq!((s, v["started"].clone()), (StatusCode::OK, json!(true)));
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        let (_, v) = call(&app, "GET", "/api/v1/indicator?type=url&value=https%3A%2F%2Fwww.kaspiy.test%2Flogin", Some(&inv), None).await;
+        if !v["osint"]["mentions_at"].is_null() {
+            done = v;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(done["osint"]["mentions_by"], "sledovatel");
+    assert!(asked.lock().unwrap().iter().any(|a| a == "mentions domain kaspiy.test"), "{:?}", asked.lock().unwrap());
 }

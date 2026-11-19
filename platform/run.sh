@@ -198,6 +198,11 @@ if [ "$mode" != "core" ]; then
   "$BIN/tip-graph-service" & pids+=($!)
   python3 services/analyzer/service.py & pids+=($!)
   maigret_env || echo "Maigret не установлен — проверка ников недоступна."
+  # urx (hahwul/urx, MIT) — история сайтов в веб-архивах. Ставится один раз, сборка ~3 минуты.
+  if ! command -v urx >/dev/null && [ ! -x "$HOME/.cargo/bin/urx" ]; then
+    echo "Ставлю urx для истории сайтов в веб-архивах (один раз)…"
+    cargo install urx --locked --version 0.11.0 >/dev/null 2>&1 || echo "urx не установлен — история сайтов недоступна."
+  fi
   if osint_env; then
     # Поиск упоминаний работает, только если в .env указан поисковик: OSINT_SEARXNG_URL или OSINT_BRAVE_API_KEY.
     "$OSINT_PY" -B services/osint/service.py & pids+=($!)

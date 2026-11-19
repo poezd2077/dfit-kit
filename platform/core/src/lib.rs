@@ -2514,7 +2514,10 @@ async fn indicator_page(State(st): State<AppState>, user: AuthUser, Query(p): Qu
         Some(h) => load_enrichments(&st.db, std::slice::from_ref(h)).await?.get(h).cloned(),
         None => None,
     };
-    let osint = if OSINT_TYPES.contains(&p.kind.as_str()) { load_osint(&st.db, &p.kind, &p.value).await? } else { None };
+    let osint = match osint_target(&p.kind, &p.value) {
+        Some((k, v)) => load_osint(&st.db, &k, &v).await?,
+        None => None,
+    };
     let username_osint = if p.kind == "username" { Some(load_username_osint(&st.db, &p.value).await?) } else { None };
     let seen_in_sources = sightings(&st.db, &p.value, host.as_deref()).await?;
     ok(json!({
@@ -2675,7 +2678,15 @@ async fn mentions_body(db: &PgPool, kind: &str, value: &str) -> Result<Value, Ap
 }
 
 /// Какие типы индикаторов проверяет OSINT Service и есть ли у типа разбор без поиска по сайтам.
-const OSINT_TYPES: [&str; 3] = ["phone", "email", "name"];
+const OSINT_TYPES: [&str; 4] = ["phone", "email", "name", "domain"];
+
+/// Что проверять для индикатора: ссылка проверяется по её сайту (история сайта в веб-архивах).
+fn osint_target(kind: &str, value: &str) -> Option<(String, String)> {
+    if kind == "url" {
+        return host_of(kind, value).map(|h| ("domain".to_string(), h));
+    }
+    OSINT_TYPES.contains(&kind).then(|| (kind.to_string(), value.to_string()))
+}
 const OSINT_ANALYZE_TYPES: [&str; 2] = ["phone", "email"];
 fn job_key(kind: &str, value: &str) -> String {
     format!("{kind}:{value}")
@@ -2721,8 +2732,13 @@ async fn username_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): 
         .bind(&nick)
         .fetch_one(&st.db)
         .await?;
-    if !known {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого ника нет в базе: проверяются только ники из инцидентов"));
+    // Вариант ника, которого нет в базе, проверяется, только если он построен из ФИО или ника из базы.
+    let derived = match (&known, &o.from_type, &o.from_value) {
+        (false, Some(ft), Some(fv)) => candidates_for(&st, ft, fv).await?.iter().any(|c| c["username"] == nick.as_str()),
+        _ => false,
+    };
+    if !known && !derived {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого ника нет в базе: проверяются ники из инцидентов и варианты, построенные из них"));
     }
     if service_url(&st, "osint-service").await.is_none() {
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен"));
@@ -2736,7 +2752,11 @@ async fn username_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): 
         jobs.insert(key.clone(), None);
     }
     let mut db = st.db.acquire().await?;
-    audit(&mut db, Some(user.id), "osint.username", &nick).await;
+    let note = match (derived, &o.from_type, &o.from_value) {
+        (true, Some(ft), Some(fv)) => format!("{nick} (вариант из {ft} {fv})"),
+        _ => nick.clone(),
+    };
+    audit(&mut db, Some(user.id), "osint.username", &note).await;
     drop(db);
     let (bg, who, n) = (st.clone(), user.id, nick.clone());
     tokio::spawn(async move {
@@ -2976,25 +2996,75 @@ struct OsintIn {
     #[serde(rename = "type", default)]
     kind: Option<String>,
     value: String,
+    /// Для проверки варианта ника: из какого ФИО или ника он построен (они должны быть в базе).
+    #[serde(default)]
+    from_type: Option<String>,
+    #[serde(default)]
+    from_value: Option<String>,
+}
+
+/// Варианты ников из ФИО или ника (username-generation-guide в OSINT Service). Только для значений из базы.
+async fn candidates_for(st: &AppState, kind: &str, value: &str) -> Result<Vec<Value>, ApiError> {
+    if kind != "name" && kind != "username" {
+        return Err(ApiError::bad("Варианты ников строятся из ФИО или ника"));
+    }
+    let value = normalize(kind, value).map_err(ApiError::bad)?;
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = $1 AND value = $2)")
+        .bind(kind)
+        .bind(&value)
+        .fetch_one(&st.db)
+        .await?;
+    if !known {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого значения нет в базе: варианты строятся только из того, что есть в инцидентах"));
+    }
+    let v = call_service_within(st, "osint-service", "/username/candidates", &json!({ "type": kind, "value": value }), Duration::from_secs(10))
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен"))?;
+    Ok(v["candidates"].as_array().cloned().unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct CandidatesIn {
+    #[serde(rename = "type")]
+    kind: String,
+    value: String,
+}
+
+/// Варианты ников с отметками: есть ли такой ник в базе и проверяли ли его через Maigret.
+async fn username_candidates(State(st): State<AppState>, user: AuthUser, ApiJson(c): ApiJson<CandidatesIn>) -> ApiResult {
+    user.require_staff()?;
+    let list = candidates_for(&st, &c.kind, &c.value).await?;
+    let mut out = Vec::new();
+    for cand in list {
+        let Some(nick) = cand["username"].as_str().map(String::from) else { continue };
+        let incidents: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT incident_id) FROM indicators WHERE type = 'username' AND value = $1")
+            .bind(&nick)
+            .fetch_one(&st.db)
+            .await?;
+        let check = load_username_osint(&st.db, &nick).await?;
+        out.push(json!({ "username": nick, "how": cand["how"], "incidents": incidents, "check": check }));
+    }
+    ok(json!({ "success": true, "candidates": out }))
 }
 
 /// Проверить номер, почту или ФИО сейчас (по кнопке следователя): разбор и поиск упоминаний.
 /// Проверяется только то, что есть в базе платформы.
 async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
     user.require_staff()?;
-    let kind = o.kind.unwrap_or_else(|| "phone".into());
-    if !OSINT_TYPES.contains(&kind.as_str()) {
-        return Err(ApiError::bad("Проверяются номера, почта и ФИО; для ника — своя кнопка"));
+    let asked = o.kind.unwrap_or_else(|| "phone".into());
+    if asked != "url" && !OSINT_TYPES.contains(&asked.as_str()) {
+        return Err(ApiError::bad("Проверяются номера, почта, ФИО, сайты и ссылки; для ника — своя кнопка"));
     }
-    let phone = normalize(&kind, &o.value).map_err(ApiError::bad)?;
+    let asked_value = normalize(&asked, &o.value).map_err(ApiError::bad)?;
     let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = $1 AND value = $2)")
-        .bind(&kind)
-        .bind(&phone)
+        .bind(&asked)
+        .bind(&asked_value)
         .fetch_one(&st.db)
         .await?;
     if !known {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого значения нет в базе: проверяется только то, что есть в инцидентах"));
     }
+    let (kind, phone) = osint_target(&asked, &asked_value).ok_or_else(|| ApiError::bad("Нечего проверять"))?;
     let unavailable = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен");
     if OSINT_ANALYZE_TYPES.contains(&kind.as_str()) {
         let body = json!({ "type": kind, "value": phone });
@@ -3875,6 +3945,7 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/indicator/enrich", post(enrich_indicator))
         .route("/indicator/osint", post(osint_check))
         .route("/indicator/username", post(username_check))
+        .route("/indicator/username-candidates", post(username_candidates))
         .route("/findings", get(list_findings))
         .route("/findings/{id}/accept", post(accept_finding))
         .route("/findings/reject", post(reject_findings))

@@ -39,7 +39,8 @@ from osint_toolkit.net.services import NetworkServices  # noqa: E402
 from osint_toolkit.modules.username.maigret import DISCLAIMER, parse_report  # noqa: E402
 
 # Свои модули (вне vendor/): локальные файлы и веб-поиск через DuckDuckGo.
-from osint_modules import LocalFilesSearchModule, SocialMediaSearchModule, WebCascadeSearchModule  # noqa: E402
+from osint_modules import LocalFilesSearchModule, SocialMediaSearchModule, UrxArchiveModule, WebCascadeSearchModule  # noqa: E402
+import username_candidates  # noqa: E402  варианты ников (username-generation-guide)
 
 NAME = "osint-service"
 TOKEN = os.environ.get("TIP_SERVICE_TOKEN", "")
@@ -152,6 +153,9 @@ CHECKS = {
               "mentions": lambda: [PhoneMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
     "email": {"target": TargetType.EMAIL, "analyze": lambda: [EmailSyntaxModule(), DisposableEmailModule(), MxModule()],
               "analyze_net": True, "mentions": lambda: [EmailMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
+    # Сайт: история адресов в веб-архивах (urx) — по кнопке; сам сайт не открывается.
+    "domain": {"target": TargetType.DOMAIN, "analyze": lambda: [], "analyze_net": False,
+               "mentions": lambda: [UrxArchiveModule()]},
     "name": {"target": TargetType.NAME, "analyze": lambda: [], "analyze_net": False,
              "mentions": lambda: [NameMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
 }
@@ -253,9 +257,18 @@ def maigret_check(body):
             "Отсутствие сайта в списке не значит, что аккаунта нет: сайт мог не ответить или заблокировать запрос."]}
 
 
+def handle_username_candidates(body):
+    """Варианты ников из ФИО или ника — без сети, только строки."""
+    kind = str(body.get("type", ""))
+    value = str(body.get("value", "")).strip()
+    if not value:
+        raise ValueError("пустое значение")
+    return {"candidates": username_candidates.candidates(kind, value)}
+
+
 ROUTES = {"/api/v1/indicator/analyze": handle_indicator_analyze, "/api/v1/indicator/mentions": handle_indicator_mentions,
           "/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions,
-          "/api/v1/username/check": handle_username}
+          "/api/v1/username/check": handle_username, "/api/v1/username/candidates": handle_username_candidates}
 
 
 class Handler(BaseHTTPRequestHandler):

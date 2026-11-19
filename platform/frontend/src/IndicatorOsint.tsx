@@ -12,7 +12,7 @@ type Mention = { url?: string; final_url?: string; title?: string; site?: string
 const pick = (fs: OsintFinding[] | undefined, attr: string) => fs?.find((f) => f.attribute === attr)?.value;
 const safeUrl = (u: unknown) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
 
-export const OSINT_TYPES: IndicatorType[] = ['phone', 'email', 'name'];
+export const OSINT_TYPES: IndicatorType[] = ['phone', 'email', 'name', 'domain', 'url'];
 
 /** Много одинаковых ошибок одного модуля (например, 16 запросов к DuckDuckGo с «HTTP 202») — одной строкой. */
 export function compactErrors(errors: string[]): string[] {
@@ -28,10 +28,24 @@ export function compactErrors(errors: string[]): string[] {
 export function ExtraFindings({ findings }: { findings: OsintFinding[] | undefined }) {
   const { t } = useTranslation();
   const local = (findings ?? []).filter((f) => f.module === 'local.files');
+  const archive = (findings ?? []).filter((f) => f.module === 'archive.urx');
   const web = (findings ?? []).filter((f) => f.module === 'web.cascade' || f.module === 'web.social');
-  if (!local.length && !web.length) return null;
+  if (!local.length && !web.length && !archive.length) return null;
   return (
     <>
+      {archive.length > 0 && (
+        <>
+          <h3 className="sub">{t('osint.archive')} · {archive.length}</h3>
+          <ul className="mentions">
+            {archive.slice(0, 100).map((f, i) => {
+              const href = safeUrl(f.url);
+              return <li key={i}>{href ? <a className="mono wrap" href={href} target="_blank" rel="noopener noreferrer nofollow">{String(f.value)}</a> : <span className="mono wrap">{String(f.value)}</span>}</li>;
+            })}
+          </ul>
+          {archive.length > 100 && <p className="note">{t('osint.more', { n: archive.length - 100 })}</p>}
+          <p className="note">{t('osint.archiveNote')}</p>
+        </>
+      )}
       {local.length > 0 && (
         <>
           <h3 className="sub">{t('osint.localFiles')} · {local.length}</h3>
@@ -80,6 +94,8 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
   // Поисковик не вернул ничего ни на один запрос — «не найдено» тогда ничего не значит.
   const scope = men?.findings.find((f) => f.attribute.endsWith('_search_scope') && !f.attribute.includes('telegram'))?.value as
     { queries_planned?: number; queries_with_results?: number; queries_failed?: number } | undefined;
+  // Сайт и ссылка: только история в веб-архивах (urx), без «упоминаний».
+  const site = type === 'domain' || type === 'url';
   const emailValid = pick(off?.findings, 'email.valid');
   const disposable = pick(off?.findings, 'email.disposable');
   const mx = pick(off?.findings, 'mail.mx') as { host?: string }[] | undefined;
@@ -95,7 +111,9 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
 
   return (
     <Panel title={t('osint.title_' + type)} right={mentions.length ? <span className="tag hit">{t('osint.found', { n: mentions.length })}</span> : undefined} flush={false}>
-      {type === 'name' ? <p className="dim" style={{ marginTop: 0 }}>{t('osint.nameNoAnalyze')}</p> : type === 'email' ? (off ? (
+      {type === 'name' ? <p className="dim" style={{ marginTop: 0 }}>{t('osint.nameNoAnalyze')}</p>
+        : type === 'domain' || type === 'url' ? <p className="dim" style={{ marginTop: 0 }}>{t('osint.archiveOnly')}</p>
+        : type === 'email' ? (off ? (
         <dl className="facts">
           <dt>{t('osint.emailValid')}</dt><dd>{emailValid === true ? t('osint.yes') : emailValid === false ? <span className="tag hit">{t('osint.invalid')}</span> : dash}</dd>
           <dt>{t('osint.disposable')}</dt><dd>{disposable === true ? <span className="tag hit">{t('osint.disposableYes')}</span> : disposable === false ? t('osint.no') : dash}</dd>
@@ -114,10 +132,10 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
       {off?.limitations.map((l) => <p className="note" key={l}>{l}</p>)}
       {off?.errors.map((e) => <p className="note" key={e}>{e}</p>)}
 
-      <h3 className="sub">{t('osint.mentions')}</h3>
+      {!site && <h3 className="sub">{t('osint.mentions')}</h3>}
       {osint?.mentions_pending && <p><span className="tag hit">{t('osint.pending')}</span></p>}
       {osint?.mentions_error && <p className="note">{t('osint.failed', { why: osint.mentions_error })}</p>}
-      {!men ? <p className="dim">{t('osint.noSearch')}</p> : mentions.length ? (
+      {site ? (!men && <p className="dim">{t('osint.archiveNotChecked')}</p>) : !men ? <p className="dim">{t('osint.noSearch')}</p> : mentions.length ? (
         <ul className="mentions">
           {mentions.map((f, i) => {
             const m = (f.value ?? {}) as Mention;
@@ -138,7 +156,7 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
       <ExtraFindings findings={men?.findings} />
       {men && compactErrors(men.errors).map((e) => <p className="note" key={e}>{e}</p>)}
       {men && <p className="note">{t('osint.searched', { who: osint?.mentions_by ?? '—', when: osint?.mentions_at })}</p>}
-      <p className="note">{t('osint.caution')}</p>
+      {!site && <p className="note">{t('osint.caution')}</p>}
       {canCheck && (
         <>
           <div className="actions"><button className="ghost" disabled={checking || !!osint?.mentions_pending} onClick={() => void check()}>{checking ? t('osint.checking') : t('osint.check')}</button></div>

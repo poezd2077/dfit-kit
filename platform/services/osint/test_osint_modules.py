@@ -201,6 +201,63 @@ class WebSearch(unittest.TestCase):
         self.assertEqual((r["ran"], r["skipped"]), (["local.files"], []))
 
 
+class UrxArchive(unittest.TestCase):
+    """История сайта из архивов через urx — с поддельным urx, без сети."""
+
+    def setUp(self):
+        import os
+        import stat
+        self.dir = Path(tempfile.mkdtemp())
+        self.fake = self.dir / "urx"
+        self.log = self.dir / "argv.txt"
+        self.fake.write_text("#!/bin/sh\n"
+                             "echo \"$@\" > %s\n"
+                             "echo '{\"url\":\"http://kaspiy.kz/\"}'\n"
+                             "echo '{\"url\":\"http://kaspiy.kz/login.php\"}'\n"
+                             "echo '{\"url\":\"http://kaspiy.kz/\"}'\n"
+                             "echo 'мусор'\n" % self.log)
+        self.fake.chmod(self.fake.stat().st_mode | stat.S_IEXEC)
+        self.saved = os.environ.get("OSINT_URX")
+        os.environ["OSINT_URX"] = str(self.fake)
+
+    def tearDown(self):
+        import os
+        if self.saved is None:
+            os.environ.pop("OSINT_URX", None)
+        else:
+            os.environ["OSINT_URX"] = self.saved
+
+    def test_archived_urls_link_to_wayback_and_the_site_itself_is_not_contacted(self):
+        out = asyncio.run(M.UrxArchiveModule().run(target("www.kaspiy.kz", TargetType.DOMAIN), ctx(network=True)))
+        self.assertEqual([f.value for f in out.findings], ["http://kaspiy.kz/", "http://kaspiy.kz/login.php"])
+        self.assertEqual(out.findings[1].source_url, "https://web.archive.org/web/*/http://kaspiy.kz/login.php")
+        argv = self.log.read_text().split()
+        self.assertEqual(argv[0], "kaspiy.kz", "без www.")
+        for flag in ("--exclude-robots", "--exclude-sitemap", "--no-cache"):
+            self.assertIn(flag, argv)
+        self.assertNotIn("--silent", argv, "с --silent urx ничего не выводит")
+        self.assertEqual(argv[argv.index("--providers") + 1], "wayback,cc,otx")
+
+    def test_wired_for_domains_and_unavailable_without_urx(self):
+        r = service.handle_indicator_mentions({"type": "domain", "value": "kaspiy.kz"})
+        self.assertEqual((r["ran"], len(r["findings"])), (["archive.urx"], 2))
+        import os
+        os.environ["OSINT_URX"] = "/nonexistent/urx"
+        saved_home = M.Path.home
+        M.Path.home = staticmethod(lambda: Path("/nonexistent"))
+        saved_which = M._shutil.which
+        M._shutil.which = lambda *_: None
+        try:
+            self.assertFalse(M.UrxArchiveModule().availability(None).available)
+        finally:
+            M.Path.home, M._shutil.which = saved_home, saved_which
+
+    def test_no_network_no_run(self):
+        out = asyncio.run(M.UrxArchiveModule().run(target("kaspiy.kz", TargetType.DOMAIN), ctx(network=False)))
+        self.assertFalse(self.log.exists())
+        self.assertTrue(out.limitations)
+
+
 class WiredIntoService(unittest.TestCase):
     """Модули подключены к проверкам сервиса: номер/почта/ФИО — каскад, ник — соцсети; везде локальные файлы."""
 
