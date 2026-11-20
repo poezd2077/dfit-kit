@@ -25,7 +25,7 @@ function PasswordForm() {
         <label htmlFor="pw-cur">{t('sec.current')}</label>
         <input id="pw-cur" type="password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
         <label htmlFor="pw-new">{t('sec.newPassword')}</label>
-        <input id="pw-new" type="password" autoComplete="new-password" required minLength={8} value={next} onChange={(e) => setNext(e.target.value)} />
+        <input id="pw-new" type="password" autoComplete="new-password" required minLength={10} value={next} onChange={(e) => setNext(e.target.value)} />
         <div className="actions"><button>{t('sec.changePassword')}</button></div>
       </form>
     </Panel>

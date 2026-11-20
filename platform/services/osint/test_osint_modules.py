@@ -232,7 +232,7 @@ class UrxArchive(unittest.TestCase):
         self.assertEqual([f.value for f in out.findings], ["http://kaspiy.kz/", "http://kaspiy.kz/login.php"])
         self.assertEqual(out.findings[1].source_url, "https://web.archive.org/web/*/http://kaspiy.kz/login.php")
         argv = self.log.read_text().split()
-        self.assertEqual(argv[0], "kaspiy.kz", "без www.")
+        self.assertEqual(argv[-2:], ["--", "kaspiy.kz"], "имя сайта после «--», без www.")
         for flag in ("--exclude-robots", "--exclude-sitemap", "--no-cache"):
             self.assertIn(flag, argv)
         self.assertNotIn("--silent", argv, "с --silent urx ничего не выводит")
@@ -251,6 +251,12 @@ class UrxArchive(unittest.TestCase):
             self.assertFalse(M.UrxArchiveModule().availability(None).available)
         finally:
             M.Path.home, M._shutil.which = saved_home, saved_which
+
+    def test_values_that_look_like_options_are_refused(self):
+        for bad in ("--output=x.y", "-x.kz", "a..kz", "kaspiy.kz;rm"):
+            out = asyncio.run(M.UrxArchiveModule().run(type("T", (), {"normalized": bad})(), ctx(network=True)))
+            self.assertTrue(out.errors, bad)
+        self.assertFalse(self.log.exists(), "urx не запускался")
 
     def test_no_network_no_run(self):
         out = asyncio.run(M.UrxArchiveModule().run(target("kaspiy.kz", TargetType.DOMAIN), ctx(network=False)))

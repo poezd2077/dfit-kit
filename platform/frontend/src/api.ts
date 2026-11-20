@@ -1,6 +1,9 @@
-// Клиент API ядра: токен в заголовке, единый разбор ошибок.
+// Клиент API ядра. Вход держится в куке HttpOnly (скрипты страницы её не видят), браузер шлёт её сам.
+// Заголовок X-Requested-With: tip нужен ядру для изменяющих запросов — защита от подделки запросов с чужих сайтов.
 const BASE = '/api/v1';
-const KEY = 'tip_token';
+const HEADERS = { 'X-Requested-With': 'tip' };
+// Раньше токен лежал в sessionStorage — убираем остатки.
+try { sessionStorage.removeItem('tip_token'); } catch { /* недоступно — не важно */ }
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code: string) {
@@ -8,28 +11,27 @@ export class ApiError extends Error {
   }
 }
 
-export const getToken = () => sessionStorage.getItem(KEY);
-export const setToken = (t: string | null) => (t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY));
+let signedIn = false;
+/** Вошёл ли пользователь — чтобы 401 считать «сессия истекла», а не «ещё не входил». */
+export const setSignedIn = (on: boolean) => { signedIn = on; };
 
 let onUnauthorized: () => void = () => {};
 /** Что делать, если ядро ответило 401 на запрос вошедшего пользователя (сессия истекла). */
 export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn; };
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {};
-  const token = getToken();
-  if (token) headers.Authorization = 'Bearer ' + token;
+  const headers: Record<string, string> = { ...HEADERS };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   let data: { success?: boolean; error?: { code: string; message: string } };
   try {
-    res = await fetch(BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+    res = await fetch(BASE + path, { method, headers, credentials: 'same-origin', body: body !== undefined ? JSON.stringify(body) : undefined });
     data = await res.json();
   } catch {
     throw new ApiError('core_unreachable', 0, 'network');
   }
   if (!data.success) {
-    if (res.status === 401 && token && !path.startsWith('/auth/')) onUnauthorized();
+    if (res.status === 401 && signedIn && !path.startsWith('/auth/')) onUnauthorized();
     throw new ApiError(data.error?.message ?? 'Ошибка ' + res.status, res.status, data.error?.code ?? 'error');
   }
   return data as T;
@@ -43,13 +45,13 @@ export const del = <T,>(path: string) => api<T>('DELETE', path);
 
 /** Отправка сырого текста (CSV). */
 export async function postText<T>(path: string, text: string, contentType: string): Promise<T> {
-  const token = getToken();
   let res: Response;
   let data: { success?: boolean; error?: { code: string; message: string } };
   try {
     res = await fetch(BASE + path, {
       method: 'POST',
-      headers: { 'Content-Type': contentType, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': contentType, ...HEADERS },
       body: text,
     });
     data = await res.json();
@@ -60,12 +62,11 @@ export async function postText<T>(path: string, text: string, contentType: strin
   return data as T;
 }
 
-/** Скачивание файла (PDF, CSV): запрос идёт с токеном, поэтому простой ссылкой не обойтись. */
+/** Скачивание файла (PDF, CSV) с именем файла. */
 export async function download(path: string, filename: string): Promise<void> {
-  const token = getToken();
   let res: Response;
   try {
-    res = await fetch(BASE + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+    res = await fetch(BASE + path, { credentials: 'same-origin', headers: HEADERS });
   } catch {
     throw new ApiError('core_unreachable', 0, 'network');
   }

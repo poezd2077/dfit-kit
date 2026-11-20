@@ -30,7 +30,15 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
-const SESSION_DAYS: i64 = 7;
+/// Сессия «запомнить меня» (кука живёт столько же); без галочки — сутки и кука до закрытия браузера.
+const SESSION_DAYS: i64 = 30;
+const SHORT_SESSION_DAYS: i64 = 1;
+/// Кука сессии: HttpOnly — недоступна скриптам страницы, SameSite=Strict — не уходит с чужих сайтов.
+const SESSION_COOKIE: &str = "tip_session";
+/// Пароль не короче стольких символов.
+const MIN_PASSWORD: usize = 10;
+/// Регистраций с одного адреса за LOCK_MINUTES.
+const MAX_SIGNUPS_PER_ADDRESS: u32 = 5;
 /// Предел тела запроса. Обычные запросы малы; запас нужен для импорта CSV.
 const MAX_BODY: usize = 1024 * 1024;
 const PRIORITIES: [&str; 4] = ["low", "normal", "high", "critical"];
@@ -71,6 +79,13 @@ pub struct AppState {
     failed_logins: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
     /// Ядро стоит за обратным прокси: адрес клиента берём из X-Forwarded-For.
     trust_proxy: bool,
+    /// Можно ли стать администратором через регистрацию на сайте (по почте из TIP_ADMIN_EMAIL
+    /// или первым пользователем). Выключено: администратора создают командой create-admin.
+    admin_signup: bool,
+    /// Открыта ли регистрация на сайте.
+    signup_open: bool,
+    /// Кука сессии только по HTTPS (за Caddy на VPS).
+    cookie_secure: bool,
 }
 
 impl AppState {
@@ -87,7 +102,37 @@ impl AppState {
             analysis: Arc::new(tokio::sync::Mutex::new(None)),
             failed_logins: Arc::new(Mutex::new(HashMap::new())),
             trust_proxy: false,
+            admin_signup: false,
+            signup_open: true,
+            cookie_secure: false,
         }
+    }
+
+    /// Разрешить становиться администратором через регистрацию (демо-режим и тесты).
+    pub fn with_admin_signup(mut self, on: bool) -> Self {
+        self.admin_signup = on;
+        self
+    }
+
+    pub fn with_signup_open(mut self, on: bool) -> Self {
+        self.signup_open = on;
+        self
+    }
+
+    pub fn with_cookie_secure(mut self, on: bool) -> Self {
+        self.cookie_secure = on;
+        self
+    }
+
+    fn session_cookie(&self, token: &str, max_age_days: Option<i64>) -> HeaderValue {
+        let mut c = format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict");
+        if let Some(days) = max_age_days {
+            c.push_str(&format!("; Max-Age={}", days * 86400));
+        }
+        if self.cookie_secure {
+            c.push_str("; Secure");
+        }
+        HeaderValue::from_str(&c).expect("кука из ASCII")
     }
 
     pub fn with_trusted_proxy(mut self, trust: bool) -> Self {
@@ -228,8 +273,8 @@ pub async fn init_db(db: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 /// Новый пароль для учётной записи (по логину или почте). Все её сессии
 /// закрываются. Возвращает логин или текст ошибки.
 pub async fn set_password(db: &PgPool, login: &str, password: &str) -> Result<String, String> {
-    if password.chars().count() < 8 {
-        return Err("Пароль: не короче 8 символов".into());
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(format!("Пароль: не короче {MIN_PASSWORD} символов"));
     }
     let mut c = db.acquire().await.map_err(|e| e.to_string())?;
     let row: Option<(i64, String)> =
@@ -253,6 +298,41 @@ pub async fn set_password(db: &PgPool, login: &str, password: &str) -> Result<St
         .map_err(|e| e.to_string())?;
     audit(&mut c, None, "user.password_reset", &username).await;
     Ok(username)
+}
+
+/// Создать администратора из консоли (на сервере): `tip-core create-admin <логин> <почта>`.
+/// Это единственный способ получить роль администратора, если регистрация на сайте её не даёт.
+pub async fn create_admin(db: &PgPool, username: &str, email: &str, password: &str) -> Result<String, String> {
+    let username = username.trim();
+    let email = email.trim().to_lowercase();
+    if !(3..=32).contains(&username.chars().count()) || !username.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+        return Err("Логин: 3–32 символа, буквы, цифры, _ и -".into());
+    }
+    if !matches!(email.split_once('@'), Some((a, b)) if !a.is_empty() && b.contains('.')) {
+        return Err("Почта выглядит неверно".into());
+    }
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(format!("Пароль: не короче {MIN_PASSWORD} символов"));
+    }
+    let hash = hash_password(password).map_err(|_| "Не удалось посчитать хеш пароля".to_string())?;
+    let mut c = db.acquire().await.map_err(|e| e.to_string())?;
+    let id: i64 = match sqlx::query_scalar(
+        "INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING id",
+    )
+    .bind(username)
+    .bind(&email)
+    .bind(&hash)
+    .fetch_one(&mut *c)
+    .await
+    {
+        Ok(id) => id,
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err("Логин или почта уже заняты. Пароль существующей учётной записи меняет set-password".into())
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    audit(&mut c, Some(id), "user.create_admin", username).await;
+    Ok(username.to_string())
 }
 
 /// Для перенесённой базы: если почта администратора ещё никому не принадлежит,
@@ -392,8 +472,15 @@ pub fn normalize(kind: &str, raw: &str) -> Result<String, String> {
             let lower = v.to_lowercase();
             let no_scheme = lower.split("://").last().unwrap_or(&lower);
             let host = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h); // user:pass@host
+            let host = host.split(':').next().unwrap_or(""); // порт
             let host = host.strip_prefix("www.").unwrap_or(host);
-            if !host.contains('.') || host.contains(char::is_whitespace) {
+            // Только буквы (в том числе не латинские — домены-подделки), цифры, «-» и «.»; части не пустые
+            // и не начинаются с «-». Иначе значение вроде «--output=x.y» ушло бы во внешние программы как параметр.
+            let ok = host.contains('.')
+                && host.len() <= 253
+                && host.split('.').all(|l| !l.is_empty() && !l.starts_with('-') && l.chars().all(|c| c.is_alphanumeric() || c == '-'));
+            if !ok {
                 return Err(format!("Домен «{v}» выглядит неверно"));
             }
             Ok(host.to_string())
@@ -554,6 +641,19 @@ async fn hash_indicators(st: &AppState, items: &[(String, String)]) -> Vec<Strin
 
 // ---------- авторизация ----------
 
+/// Значение куки сессии из заголовка Cookie.
+fn session_cookie_value(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == SESSION_COOKIE)
+        .map(|(_, v)| v.to_string())
+        .filter(|v| v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 pub struct AuthUser {
     id: i64,
     username: String,
@@ -585,12 +685,27 @@ impl AuthUser {
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = parts
+        let bearer = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(ApiError::unauthorized)?;
+            .map(str::to_string);
+        let token = match bearer {
+            Some(t) => t,
+            None => {
+                let t = session_cookie_value(&parts.headers).ok_or_else(ApiError::unauthorized)?;
+                // Кука уходит с запросом сама, поэтому изменяющие запросы с ней должны нести
+                // заголовок, который чужой сайт без разрешения CORS поставить не может (защита от CSRF).
+                let safe = matches!(parts.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+                let marked = parts.headers.get("x-requested-with").and_then(|v| v.to_str().ok()) == Some("tip");
+                if !safe && !marked {
+                    return Err(ApiError::new(StatusCode::FORBIDDEN, "csrf", "Запрос без заголовка X-Requested-With: tip отклонён"));
+                }
+                t
+            }
+        };
+        let token = token.as_str();
         let token_hash = sha256_hex(token);
         let row: Option<(i64, String, String, Option<String>, bool)> = sqlx::query_as(&format!(
             "SELECT u.id, u.username, u.role, u.email, u.totp_enabled FROM sessions s
@@ -612,6 +727,13 @@ struct Credentials {
     /// Шестизначный код из приложения, если включён двухфакторный вход.
     #[serde(default)]
     code: String,
+    /// «Запомнить меня»: кука на SESSION_DAYS дней, иначе — до закрытия браузера.
+    #[serde(default = "yes")]
+    remember: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Адрес клиента: за прокси — из X-Forwarded-For, иначе адрес соединения.
@@ -710,7 +832,15 @@ struct RegisterIn {
     password: String,
 }
 
-async fn register(State(st): State<AppState>, ApiJson(c): ApiJson<RegisterIn>) -> ApiResult {
+async fn register(State(st): State<AppState>, parts: Parts, ApiJson(c): ApiJson<RegisterIn>) -> ApiResult {
+    if !st.signup_open {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "signup_closed", "Регистрация закрыта. Учётную запись выдаёт администратор."));
+    }
+    // Не больше MAX_SIGNUPS_PER_ADDRESS регистраций с одного адреса за LOCK_MINUTES.
+    let signup_key = client_address(&st, &parts).map(|a| format!("signup:{a}"));
+    if let Some(minutes) = signup_key.as_deref().and_then(|k| st.locked_for(k, MAX_SIGNUPS_PER_ADDRESS)) {
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", format!("Слишком много регистраций. Попробуйте через {minutes} мин.")));
+    }
     let email = c.email.trim().to_lowercase();
     let email_ok = email.chars().count() <= 254
         && !email.contains(char::is_whitespace)
@@ -724,17 +854,20 @@ async fn register(State(st): State<AppState>, ApiJson(c): ApiJson<RegisterIn>) -
     if !name_ok {
         return Err(ApiError::bad("Логин: 3–32 символа, буквы, цифры, _ и -"));
     }
-    if c.password.chars().count() < 8 {
-        return Err(ApiError::bad("Пароль: не короче 8 символов"));
+    if c.password.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::bad(format!("Пароль: не короче {MIN_PASSWORD} символов")));
     }
     let hash = hash_password(&c.password)?;
 
     let mut db = st.db.acquire().await?;
     let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&mut *db).await?;
-    let is_admin = match st.admin_email.as_deref() {
-        Some(admin) => email == admin,
-        None => users == 0,
-    };
+    // Почта при регистрации не подтверждается, поэтому роль администратора через сайт
+    // даётся только в демо-режиме и тестах (admin_signup). На сервере — команда create-admin.
+    let is_admin = st.admin_signup
+        && match st.admin_email.as_deref() {
+            Some(admin) => email == admin,
+            None => users == 0,
+        };
     let role = if is_admin { "admin" } else { "user" };
     let res: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id",
@@ -752,6 +885,9 @@ async fn register(State(st): State<AppState>, ApiJson(c): ApiJson<RegisterIn>) -
         }
         Err(e) => return Err(e.into()),
     };
+    if let Some(k) = &signup_key {
+        st.note_failed_login(k);
+    }
     audit(&mut db, Some(id), "user.register", &username).await;
     created(json!({ "success": true, "user": { "id": id, "username": username, "email": email, "role": role } }))
 }
@@ -818,15 +954,19 @@ async fn login(State(st): State<AppState>, parts: Parts, ApiJson(c): ApiJson<Cre
     ))
     .bind(sha256_hex(&token))
     .bind(id)
-    .bind(SESSION_DAYS * 86400)
+    .bind(if c.remember { SESSION_DAYS } else { SHORT_SESSION_DAYS } * 86400)
     .execute(&mut *db)
     .await?;
     audit(&mut db, Some(id), "login.ok", &username).await;
-    ok(json!({
+    // Браузеру — кука HttpOnly; токен в ответе остаётся для программ, которые ходят в API с Bearer.
+    let mut resp = Json(json!({
         "success": true,
         "token": token,
         "user": { "id": id, "username": username, "role": role }
     }))
+    .into_response();
+    resp.headers_mut().insert(header::SET_COOKIE, st.session_cookie(&token, c.remember.then_some(SESSION_DAYS)));
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -837,8 +977,8 @@ struct PasswordChange {
 
 /// Смена своего пароля. Остальные сессии закрываются, текущая остаётся.
 async fn change_password(State(st): State<AppState>, user: AuthUser, ApiJson(p): ApiJson<PasswordChange>) -> ApiResult {
-    if p.new.chars().count() < 8 {
-        return Err(ApiError::bad("Пароль: не короче 8 символов"));
+    if p.new.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::bad(format!("Пароль: не короче {MIN_PASSWORD} символов")));
     }
     let mut db = st.db.acquire().await?;
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&mut *db).await?;
@@ -869,8 +1009,8 @@ async fn admin_set_password(
     ApiJson(p): ApiJson<PasswordSet>,
 ) -> ApiResult {
     user.require_admin()?;
-    if p.password.chars().count() < 8 {
-        return Err(ApiError::bad("Пароль: не короче 8 символов"));
+    if p.password.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::bad(format!("Пароль: не короче {MIN_PASSWORD} символов")));
     }
     let mut db = st.db.acquire().await?;
     let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1").bind(id).fetch_optional(&mut *db).await?;
@@ -942,7 +1082,16 @@ async fn logout(State(st): State<AppState>, user: AuthUser) -> ApiResult {
         .execute(&mut *db)
         .await?;
     audit(&mut db, Some(user.id), "logout", &user.username).await;
-    ok(json!({ "success": true }))
+    let mut resp = Json(json!({ "success": true })).into_response();
+    resp.headers_mut().insert(header::SET_COOKIE, st.session_cookie("deleted", Some(0)));
+    Ok(resp)
+}
+
+/// Какая версия платформы запущена (коммит из репозитория) — для администратора.
+async fn version(user: AuthUser) -> ApiResult {
+    user.require_admin()?;
+    let v = std::env::var("TIP_VERSION").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "dev".into());
+    ok(json!({ "success": true, "version": v }))
 }
 
 async fn me(user: AuthUser) -> ApiResult {
@@ -3950,6 +4099,7 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/findings/{id}/accept", post(accept_finding))
         .route("/findings/reject", post(reject_findings))
         .route("/settings/collector", get(get_collector_settings).put(set_collector_settings))
+        .route("/version", get(version))
         .route("/collector/run", post(run_collector))
         .route("/settings/osint", get(get_osint_settings).patch(set_osint_settings))
         .route("/extract", post(extract_indicators))
@@ -4002,6 +4152,12 @@ mod tests {
     fn domain_is_cleaned() {
         assert_eq!(normalize("domain", "https://WWW.Example.kz/login?x=1").unwrap(), "example.kz");
         assert!(normalize("domain", "not a domain").is_err());
+        // Значения, похожие на параметры командной строки, не проходят: домен уходит в urx и dnstwist.
+        assert!(normalize("domain", "--output=x.y").is_err());
+        assert!(normalize("domain", "-x.kz").is_err());
+        assert!(normalize("domain", "a..kz").is_err());
+        assert_eq!(normalize("domain", "https://user:pw@kaspi-bonus.kz:8443/x").unwrap(), "kaspi-bonus.kz");
+        assert_eq!(normalize("domain", "kаspi.kz").unwrap(), "kаspi.kz", "кириллические домены-подделки остаются");
     }
 
     #[test]

@@ -1,14 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { get, getToken, post, setToken, setUnauthorizedHandler } from './api';
+import { get, post, setSignedIn, setUnauthorizedHandler } from './api';
 import { useToast } from './toast';
 import type { User } from './types';
 
 interface Auth {
   user: User | null;
   ready: boolean;
-  login: (username: string, password: string, code?: string) => Promise<void>;
+  login: (username: string, password: string, code?: string, remember?: boolean) => Promise<void>;
   refresh: () => Promise<void>;
   register: (username: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -28,7 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
 
   const drop = useCallback(() => {
-    setToken(null);
+    setSignedIn(false);
     setUser(null);
     qc.clear();
   }, [qc]);
@@ -38,19 +38,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUnauthorizedHandler(() => { drop(); toast.show(t('common.sessionExpired'), true); });
   }, [drop, toast, t]);
 
-  // При открытии страницы восстанавливаем вход по сохранённому токену.
+  // При открытии страницы восстанавливаем вход по куке (если она есть и сессия жива).
   useEffect(() => {
-    if (!getToken()) { setReady(true); return; }
     get<{ user: User }>('/me')
-      .then((r) => setUser(r.user))
-      .catch(() => setToken(null))
+      .then((r) => { setSignedIn(true); setUser(r.user); })
+      .catch(() => setSignedIn(false))
       .finally(() => setReady(true));
   }, []);
 
-  const login = useCallback(async (username: string, password: string, code?: string) => {
-    const r = await post<{ token: string }>('/auth/login', { username, password, code: code ?? '' });
-    setToken(r.token);
+  const login = useCallback(async (username: string, password: string, code?: string, remember = true) => {
+    await post('/auth/login', { username, password, code: code ?? '', remember });
     const me = await get<{ user: User }>('/me');
+    setSignedIn(true);
     qc.clear();
     setUser(me.user);
   }, [qc]);

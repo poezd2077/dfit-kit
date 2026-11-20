@@ -17,8 +17,9 @@ export const ru = {
     prev: 'Назад', next: 'Вперёд', pageOf: 'стр. {{page}} из {{pages}}', shown: 'показано {{n}} из {{total}}',
   },
   auth: {
+    remember: 'Запомнить меня на 30 дней',
     login: 'Вход', register: 'Новая учётная запись', username: 'Логин', usernameOrEmail: 'Логин или почта',
-    email: 'Почта', password: 'Пароль', passwordHint: 'Пароль · не короче 8 символов', signIn: 'Войти',
+    email: 'Почта', password: 'Пароль', passwordHint: 'Пароль · не короче 10 символов', signIn: 'Войти',
     signUp: 'Зарегистрироваться', toRegister: 'Создать учётную запись', toLogin: 'У меня уже есть учётная запись',
     note: 'Новая учётная запись получает роль «пользователь»: можно смотреть инциденты и подавать заявки. Роль следователя выдаёт администратор.',
   },
@@ -58,7 +59,8 @@ export const ru = {
     request: 'Заявка', result: 'Итог', reviewer: 'Кто рассмотрел', comment: 'Комментарий', incident: 'инцидент #{{id}}',
   },
   graph: { hint: 'колесо — масштаб · перетаскивание — сдвиг · клик — открыть', incident: 'инцидент', sharedNode: 'общий для нескольких', empty: 'Пока нечего показывать: нет инцидентов с индикаторами.', fit: 'По размеру', truncated: 'показаны только последние связи', layout: 'раскладка…', nodes: 'узлов: {{n}} · связей: {{e}}', aria: 'Граф связей: инцидентов {{i}}, индикаторов {{x}}' },
-  svcs: { title: 'Реестр сервисов', list: 'Микросервисы', service: 'Сервис', address: 'Адрес', registered: 'Зарегистрирован (UTC)', empty: 'Микросервисы ещё не подключены.', note: 'Сервисы регистрируются сами при запуске. Ядро проверяет их каждые 10 секунд; если сервис не отвечает, ядро работает без него.', manual: 'Добавить вручную', name: 'Имя' },
+  svcs: {
+    version: 'версия {{v}}', title: 'Реестр сервисов', list: 'Микросервисы', service: 'Сервис', address: 'Адрес', registered: 'Зарегистрирован (UTC)', empty: 'Микросервисы ещё не подключены.', note: 'Сервисы регистрируются сами при запуске. Ядро проверяет их каждые 10 секунд; если сервис не отвечает, ядро работает без него.', manual: 'Добавить вручную', name: 'Имя' },
   users: { title: 'Пользователи', accounts: 'Учётные записи', roleCol: 'Роль', you: '(вы)', roleFor: 'Роль пользователя {{name}}', note: 'Администратор управляет всем, включая сервисы и роли. Следователь ведёт инциденты и рассматривает заявки. Пользователь смотрит инциденты и подаёт заявки. Свою роль изменить нельзя.' },
   net: {
     title: 'Сети', found: 'Найдено сетей', singles: 'одиночных случаев: {{n}}', network: 'Сеть', incidents: 'Инцидентов', open: 'Открыто',
@@ -162,12 +164,12 @@ export const ru = {
   },
   sec: {
     profile: 'Профиль', code: 'Код из приложения', codeHint: 'Шесть цифр из приложения-аутентификатора', password: 'Пароль',
-    changePassword: 'Сменить пароль', current: 'Текущий пароль', newPassword: 'Новый пароль · не короче 8 символов', changed: 'Пароль изменён. Другие ваши сессии закрыты.',
+    changePassword: 'Сменить пароль', current: 'Текущий пароль', newPassword: 'Новый пароль · не короче 10 символов', changed: 'Пароль изменён. Другие ваши сессии закрыты.',
     twoFactor: 'Двухфакторный вход', on: 'включён', off: 'выключен',
     twoFactorHint: 'При входе, кроме пароля, нужен будет код из приложения-аутентификатора на телефоне. Украденного пароля для входа не хватит.',
     enable: 'Включить', scan: 'Отсканируйте код приложением-аутентификатором или введите ключ вручную, затем впишите шесть цифр из приложения.',
     key: 'Ключ', confirm: 'Подтвердить', enabled: 'Двухфакторный вход включён', disable: 'Выключить', disableHint: 'Чтобы выключить, введите пароль.',
-    disabled: 'Двухфакторный вход выключен', setPassword: 'Задать пароль', newFor: 'Новый пароль для {{name}} (не короче 8 символов):',
+    disabled: 'Двухфакторный вход выключен', setPassword: 'Задать пароль', newFor: 'Новый пароль для {{name}} (не короче 10 символов):',
     passwordSet: 'Пароль для {{name}} задан. Двухфакторный вход у него сброшен.', restricted: 'Вы видите инцидент в обезличенном виде: номера и адреса скрыты частично, описание и лента доступны только следователю.',
     matchCount: 'Связанных инцидентов: {{n}}. Подробности видит следователь.', auditOk: 'Журнал цел: {{n}} записей сходятся',
     auditBroken: 'Журнал изменён: цепочка не сходится с записи №{{n}}', auditHint: 'Каждая запись хранит отпечаток предыдущей. Изменить или удалить запись в платформе нельзя, а правка в обход запрета видна здесь.',
@@ -202,8 +204,9 @@ export const en: Dict = {
     prev: 'Back', next: 'Next', pageOf: 'page {{page}} of {{pages}}', shown: '{{n}} of {{total}} shown',
   },
   auth: {
+    remember: 'Remember me for 30 days',
     login: 'Sign in', register: 'New account', username: 'Username', usernameOrEmail: 'Username or email',
-    email: 'Email', password: 'Password', passwordHint: 'Password · at least 8 characters', signIn: 'Sign in',
+    email: 'Email', password: 'Password', passwordHint: 'Password · at least 10 characters', signIn: 'Sign in',
     signUp: 'Create account', toRegister: 'Create an account', toLogin: 'I already have an account',
     note: 'A new account gets the “user” role: it can view incidents and submit requests. The administrator grants the investigator role.',
   },
@@ -243,7 +246,8 @@ export const en: Dict = {
     request: 'Request', result: 'Outcome', reviewer: 'Reviewed by', comment: 'Comment', incident: 'incident #{{id}}',
   },
   graph: { hint: 'wheel — zoom · drag — pan · click — open', incident: 'incident', sharedNode: 'shared by several', empty: 'Nothing to show yet: no incidents with indicators.', fit: 'Fit', truncated: 'only the latest links are shown', layout: 'layout…', nodes: 'nodes: {{n}} · links: {{e}}', aria: 'Link graph: {{i}} incidents, {{x}} indicators' },
-  svcs: { title: 'Service registry', list: 'Microservices', service: 'Service', address: 'Address', registered: 'Registered (UTC)', empty: 'No microservices connected yet.', note: 'Services register themselves on start. The core checks them every 10 seconds; if a service does not respond, the core works without it.', manual: 'Add manually', name: 'Name' },
+  svcs: {
+    version: 'version {{v}}', title: 'Service registry', list: 'Microservices', service: 'Service', address: 'Address', registered: 'Registered (UTC)', empty: 'No microservices connected yet.', note: 'Services register themselves on start. The core checks them every 10 seconds; if a service does not respond, the core works without it.', manual: 'Add manually', name: 'Name' },
   users: { title: 'Users', accounts: 'Accounts', roleCol: 'Role', you: '(you)', roleFor: 'Role of user {{name}}', note: 'The administrator manages everything, including services and roles. An investigator runs incidents and reviews requests. A user views incidents and submits requests. You cannot change your own role.' },
   net: {
     title: 'Networks', found: 'Networks found', singles: 'single cases: {{n}}', network: 'Network', incidents: 'Incidents', open: 'Open',
@@ -347,12 +351,12 @@ export const en: Dict = {
   },
   sec: {
     profile: 'Profile', code: 'Authenticator code', codeHint: 'Six digits from your authenticator app', password: 'Password',
-    changePassword: 'Change password', current: 'Current password', newPassword: 'New password · at least 8 characters', changed: 'Password changed. Your other sessions are closed.',
+    changePassword: 'Change password', current: 'Current password', newPassword: 'New password · at least 10 characters', changed: 'Password changed. Your other sessions are closed.',
     twoFactor: 'Two-factor sign-in', on: 'on', off: 'off',
     twoFactorHint: 'Besides the password, signing in will require a code from an authenticator app on your phone. A stolen password alone will not be enough.',
     enable: 'Enable', scan: 'Scan the code with an authenticator app or enter the key manually, then type the six digits from the app.',
     key: 'Key', confirm: 'Confirm', enabled: 'Two-factor sign-in is on', disable: 'Disable', disableHint: 'Enter your password to disable.',
-    disabled: 'Two-factor sign-in is off', setPassword: 'Set password', newFor: 'New password for {{name}} (at least 8 characters):',
+    disabled: 'Two-factor sign-in is off', setPassword: 'Set password', newFor: 'New password for {{name}} (at least 10 characters):',
     passwordSet: 'Password for {{name}} is set. Their two-factor sign-in was reset.', restricted: 'You see this incident in anonymised form: numbers and addresses are partly hidden; the description and timeline are for investigators only.',
     matchCount: 'Linked incidents: {{n}}. Details are visible to investigators.', auditOk: 'Log intact: {{n}} records match',
     auditBroken: 'Log altered: the chain breaks at record #{{n}}', auditHint: 'Each record stores the fingerprint of the previous one. Records cannot be changed or deleted in the platform, and a change made around that ban shows up here.',
@@ -385,8 +389,9 @@ export const kk: Dict = {
     prev: 'Артқа', next: 'Алға', pageOf: '{{page}}-бет, барлығы {{pages}}', shown: '{{total}} ішінен {{n}} көрсетілді',
   },
   auth: {
+    remember: 'Мені 30 күнге есте сақтау',
     login: 'Кіру', register: 'Жаңа тіркелгі', username: 'Логин', usernameOrEmail: 'Логин немесе пошта',
-    email: 'Пошта', password: 'Құпиясөз', passwordHint: 'Құпиясөз · кемінде 8 таңба', signIn: 'Кіру',
+    email: 'Пошта', password: 'Құпиясөз', passwordHint: 'Құпиясөз · кемінде 10 таңба', signIn: 'Кіру',
     signUp: 'Тіркелу', toRegister: 'Тіркелгі құру', toLogin: 'Менде тіркелгі бар',
     note: 'Жаңа тіркелгі «пайдаланушы» рөлін алады: оқиғаларды көруге және өтінім беруге болады. Тергеуші рөлін әкімші береді.',
   },
@@ -426,7 +431,8 @@ export const kk: Dict = {
     request: 'Өтінім', result: 'Нәтиже', reviewer: 'Кім қарады', comment: 'Түсініктеме', incident: '#{{id}} оқиғасы',
   },
   graph: { hint: 'дөңгелек — масштаб · сүйреу — жылжыту · шерту — ашу', incident: 'оқиға', sharedNode: 'бірнешеуіне ортақ', empty: 'Әзірге көрсететін ештеңе жоқ: индикаторы бар оқиғалар жоқ.', fit: 'Өлшемге сай', truncated: 'тек соңғы байланыстар көрсетілген', layout: 'орналастыру…', nodes: 'түйіндер: {{n}} · байланыстар: {{e}}', aria: 'Байланыстар графы: {{i}} оқиға, {{x}} индикатор' },
-  svcs: { title: 'Сервистер тізілімі', list: 'Микросервистер', service: 'Сервис', address: 'Мекенжай', registered: 'Тіркелген (UTC)', empty: 'Микросервистер әлі қосылмаған.', note: 'Сервистер іске қосылғанда өздері тіркеледі. Ядро оларды 10 секунд сайын тексереді; сервис жауап бермесе, ядро онсыз жұмыс істейді.', manual: 'Қолмен қосу', name: 'Атауы' },
+  svcs: {
+    version: 'нұсқа {{v}}', title: 'Сервистер тізілімі', list: 'Микросервистер', service: 'Сервис', address: 'Мекенжай', registered: 'Тіркелген (UTC)', empty: 'Микросервистер әлі қосылмаған.', note: 'Сервистер іске қосылғанда өздері тіркеледі. Ядро оларды 10 секунд сайын тексереді; сервис жауап бермесе, ядро онсыз жұмыс істейді.', manual: 'Қолмен қосу', name: 'Атауы' },
   users: { title: 'Пайдаланушылар', accounts: 'Тіркелгілер', roleCol: 'Рөл', you: '(сіз)', roleFor: '{{name}} пайдаланушысының рөлі', note: 'Әкімші бәрін басқарады, соның ішінде сервистер мен рөлдерді. Тергеуші оқиғаларды жүргізеді және өтінімдерді қарайды. Пайдаланушы оқиғаларды көреді және өтінім береді. Өз рөліңізді өзгерте алмайсыз.' },
   net: {
     title: 'Желілер', found: 'Табылған желілер', singles: 'жеке жағдайлар: {{n}}', network: 'Желі', incidents: 'Оқиғалар', open: 'Ашық',
@@ -530,12 +536,12 @@ export const kk: Dict = {
   },
   sec: {
     profile: 'Профиль', code: 'Қолданбадағы код', codeHint: 'Аутентификатор қолданбасындағы алты сан', password: 'Құпиясөз',
-    changePassword: 'Құпиясөзді өзгерту', current: 'Ағымдағы құпиясөз', newPassword: 'Жаңа құпиясөз · кемінде 8 таңба', changed: 'Құпиясөз өзгертілді. Басқа сессияларыңыз жабылды.',
+    changePassword: 'Құпиясөзді өзгерту', current: 'Ағымдағы құпиясөз', newPassword: 'Жаңа құпиясөз · кемінде 10 таңба', changed: 'Құпиясөз өзгертілді. Басқа сессияларыңыз жабылды.',
     twoFactor: 'Екі факторлы кіру', on: 'қосулы', off: 'өшірулі',
     twoFactorHint: 'Кірген кезде құпиясөзден бөлек телефондағы аутентификатор қолданбасының коды қажет болады. Ұрланған құпиясөз жеткіліксіз болады.',
     enable: 'Қосу', scan: 'Кодты аутентификатор қолданбасымен сканерлеңіз немесе кілтті қолмен енгізіңіз, содан кейін қолданбадағы алты санды жазыңыз.',
     key: 'Кілт', confirm: 'Растау', enabled: 'Екі факторлы кіру қосылды', disable: 'Өшіру', disableHint: 'Өшіру үшін құпиясөзді енгізіңіз.',
-    disabled: 'Екі факторлы кіру өшірілді', setPassword: 'Құпиясөз орнату', newFor: '{{name}} үшін жаңа құпиясөз (кемінде 8 таңба):',
+    disabled: 'Екі факторлы кіру өшірілді', setPassword: 'Құпиясөз орнату', newFor: '{{name}} үшін жаңа құпиясөз (кемінде 10 таңба):',
     passwordSet: '{{name}} үшін құпиясөз орнатылды. Оның екі факторлы кіруі өшірілді.', restricted: 'Сіз оқиғаны иесіздендірілген түрде көріп тұрсыз: нөмірлер мен мекенжайлар ішінара жасырылған, сипаттама мен таспа тек тергеушіге қолжетімді.',
     matchCount: 'Байланысқан оқиғалар: {{n}}. Толығырақ тергеуші көреді.', auditOk: 'Журнал бүтін: {{n}} жазба сәйкес келеді',
     auditBroken: 'Журнал өзгертілген: тізбек №{{n}} жазбадан бастап сәйкес келмейді', auditHint: 'Әр жазба алдыңғысының таңбасын сақтайды. Платформада жазбаны өзгерту не жою мүмкін емес, ал тыйымды айналып өтіп жасалған түзету осы жерден көрінеді.',

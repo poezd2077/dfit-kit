@@ -51,6 +51,24 @@ async fn main() {
         return;
     }
 
+    // tip-core create-admin <логин> <почта> — администратор создаётся только так (пароль со stdin).
+    if args.get(1).map(String::as_str) == Some("create-admin") {
+        let (Some(login), Some(email)) = (args.get(2), args.get(3)) else {
+            eprintln!("Использование: tip-core create-admin <логин> <почта>  (пароль — со стандартного ввода)");
+            std::process::exit(2);
+        };
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password).expect("не удалось прочитать пароль");
+        match tip_core::create_admin(&db, login, email, password.trim_end_matches(['\r', '\n'])).await {
+            Ok(name) => println!("Администратор «{name}» создан."),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let addr = env::var("TIP_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let web_dir = env::var("TIP_WEB").unwrap_or_else(|_| "frontend/dist".into());
     if !Path::new(&web_dir).join("index.html").exists() {
@@ -67,11 +85,24 @@ async fn main() {
                 println!("почта администратора записана существующей учётной записи admin");
             }
         }
-        None => eprintln!("[warn] TIP_ADMIN_EMAIL не задан — администратором станет первый зарегистрированный"),
+        None => {}
     }
+    let flag = |name: &str| env::var(name).map(|v| v == "1" || v == "true").unwrap_or(false);
+    // Роль администратора через регистрацию на сайте — только в демо-режиме (./run.sh demo).
+    let admin_signup = flag("TIP_ADMIN_SIGNUP");
+    if admin_signup {
+        eprintln!("[warn] TIP_ADMIN_SIGNUP=1: администратором можно стать через регистрацию — только для демо, не для сервера");
+    }
+    let signup_open = env::var("TIP_SIGNUP").map(|v| v != "off" && v != "0").unwrap_or(true);
+    let cookie_secure = flag("TIP_COOKIE_SECURE");
     // За обратным прокси (Caddy) адрес клиента приходит в заголовке X-Forwarded-For.
     let trust_proxy = env::var("TIP_TRUST_PROXY").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let state = tip_core::AppState::new(db, service_token).with_admin_email(admin_email).with_trusted_proxy(trust_proxy);
+    let state = tip_core::AppState::new(db, service_token)
+        .with_admin_email(admin_email)
+        .with_trusted_proxy(trust_proxy)
+        .with_admin_signup(admin_signup)
+        .with_signup_open(signup_open)
+        .with_cookie_secure(cookie_secure);
     tokio::spawn(tip_core::health_loop(state.clone()));
     tokio::spawn(tip_core::osint_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);

@@ -15,7 +15,8 @@ async fn state() -> tip_core::AppState {
     let schema = format!("t{}_{}", std::process::id(), n);
     let db = tip_core::connect(&url, Some(&schema)).await.expect("нет связи с тестовой базой");
     tip_core::init_db(&db).await.expect("не удалось создать таблицы");
-    tip_core::AppState::new(db, "test-token".into())
+    // В тестах первый зарегистрированный — администратор (как в демо-режиме).
+    tip_core::AppState::new(db, "test-token".into()).with_admin_signup(true)
 }
 
 async fn app() -> Router {
@@ -416,7 +417,7 @@ async fn password_reset_changes_login_and_closes_sessions() {
     let schema = format!("pw{}", std::process::id());
     let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
     tip_core::init_db(&db).await.unwrap();
-    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "frontend/dist");
+    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()).with_admin_signup(true), "frontend/dist");
     let old_token = signup(&app, "owner").await;
 
     assert!(tip_core::set_password(&db, "nobody", "new-password-1").await.is_err());
@@ -983,7 +984,7 @@ async fn audit_log_is_read_only_and_tampering_is_detected() {
     let schema = format!("audit{}", std::process::id());
     let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
     tip_core::init_db(&db).await.unwrap();
-    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()), "frontend/dist");
+    let app = tip_core::build_app(tip_core::AppState::new(db.clone(), "test-token".into()).with_admin_signup(true), "frontend/dist");
     let admin = signup(&app, "admin").await;
     let citizen = signup(&app, "citizen").await;
 
@@ -1457,4 +1458,108 @@ async fn sites_and_links_get_archive_history() {
     }
     assert_eq!(done["osint"]["mentions_by"], "sledovatel");
     assert!(asked.lock().unwrap().iter().any(|a| a == "mentions domain kaspiy.test"), "{:?}", asked.lock().unwrap());
+}
+
+async fn call_h(app: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut req = Request::builder().method(method).uri(path);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = match body {
+        Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())).unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn browser_session_lives_in_an_httponly_cookie() {
+    let app = app().await;
+    signup(&app, "owner").await;
+    let creds = json!({ "username": "owner", "password": "test-password-1" });
+    let (s, h, _) = call_h(&app, "POST", "/api/v1/auth/login", &[], Some(creds.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let cookie = h.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    for part in ["tip_session=", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    assert!(!cookie.contains("Secure"), "по http локально без Secure");
+    let pair = cookie.split(';').next().unwrap().to_string();
+
+    // Кука сама по себе открывает чтение…
+    let (s, _, v) = call_h(&app, "GET", "/api/v1/me", &[("cookie", &pair)], None).await;
+    assert_eq!((s, v["user"]["username"].clone()), (StatusCode::OK, json!("owner")));
+    // …а изменяющий запрос без X-Requested-With отклоняется (CSRF).
+    let inc = json!({ "title": "x" });
+    let (s, _, v) = call_h(&app, "POST", "/api/v1/incidents", &[("cookie", &pair)], Some(inc.clone())).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("csrf")));
+    let (s, _, _) = call_h(&app, "POST", "/api/v1/incidents", &[("cookie", &pair), ("x-requested-with", "tip")], Some(inc)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    // Подделанная кука не проходит.
+    let (s, _, _) = call_h(&app, "GET", "/api/v1/me", &[("cookie", "tip_session=zz")], None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Без «запомнить меня» — кука до закрытия браузера.
+    let mut short = creds.clone();
+    short["remember"] = json!(false);
+    let (_, h, _) = call_h(&app, "POST", "/api/v1/auth/login", &[], Some(short)).await;
+    assert!(!h.get("set-cookie").unwrap().to_str().unwrap().contains("Max-Age"));
+
+    // Выход стирает куку и закрывает сессию.
+    let (s, h, _) = call_h(&app, "POST", "/api/v1/auth/logout", &[("cookie", &pair), ("x-requested-with", "tip")], None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("set-cookie").unwrap().to_str().unwrap().contains("Max-Age=0"));
+    let (s, _, _) = call_h(&app, "GET", "/api/v1/me", &[("cookie", &pair)], None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_admin_role_is_never_given_by_signup_on_a_server() {
+    // Как на сервере: без TIP_ADMIN_SIGNUP. Ни первый пользователь, ни почта администратора не дают роль.
+    let db_state = {
+        let url = std::env::var("TIP_TEST_DATABASE_URL").unwrap();
+        let schema = format!("srv{}", std::process::id());
+        let db = tip_core::connect(&url, Some(&schema)).await.unwrap();
+        tip_core::init_db(&db).await.unwrap();
+        db
+    };
+    let st = tip_core::AppState::new(db_state.clone(), "t".into())
+        .with_admin_email(Some("boss@tip.test".into()))
+        .with_trusted_proxy(true)
+        .with_cookie_secure(true);
+    let app = tip_core::build_app(st, "frontend/dist");
+    for (name, email) in [("first", "first@tip.test"), ("faker", "boss@tip.test")] {
+        let body = json!({ "username": name, "email": email, "password": "test-password-1" });
+        let (s, _, v) = call_h(&app, "POST", "/api/v1/auth/register", &[("x-forwarded-for", "10.0.0.1")], Some(body)).await;
+        assert_eq!((s, v["user"]["role"].clone()), (StatusCode::CREATED, json!("user")), "{name}");
+    }
+    // Администратор — только из консоли.
+    assert!(tip_core::create_admin(&db_state, "boss", "boss2@tip.test", "short").await.is_err());
+    assert!(tip_core::create_admin(&db_state, "first", "x@tip.test", "long-enough-pass").await.is_err(), "логин занят");
+    assert_eq!(tip_core::create_admin(&db_state, "boss", "boss2@tip.test", "long-enough-pass").await.unwrap(), "boss");
+    let (_, h, v) = call_h(&app, "POST", "/api/v1/auth/login", &[], Some(json!({ "username": "boss", "password": "long-enough-pass" }))).await;
+    assert_eq!(v["user"]["role"], "admin");
+    assert!(h.get("set-cookie").unwrap().to_str().unwrap().contains("; Secure"), "на сервере кука только по HTTPS");
+
+    // Не больше 5 регистраций с одного адреса подряд (две уже были).
+    let mut last = StatusCode::OK;
+    for i in 0..4 {
+        let body = json!({ "username": format!("bot{i}"), "email": format!("bot{i}@tip.test"), "password": "test-password-1" });
+        last = call_h(&app, "POST", "/api/v1/auth/register", &[("x-forwarded-for", "10.0.0.1")], Some(body)).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let body = json!({ "username": "other", "email": "other@tip.test", "password": "test-password-1" });
+    assert_eq!(call_h(&app, "POST", "/api/v1/auth/register", &[("x-forwarded-for", "10.0.0.2")], Some(body)).await.0, StatusCode::CREATED);
+    // Короткий пароль не принимается.
+    let body = json!({ "username": "shorty", "email": "s@tip.test", "password": "123456789" });
+    assert_eq!(call_h(&app, "POST", "/api/v1/auth/register", &[("x-forwarded-for", "10.0.0.3")], Some(body)).await.0, StatusCode::BAD_REQUEST);
+
+    // Закрытая регистрация.
+    let closed = tip_core::build_app(tip_core::AppState::new(db_state, "t".into()).with_signup_open(false), "frontend/dist");
+    let body = json!({ "username": "late", "email": "late@tip.test", "password": "test-password-1" });
+    let (s, _, v) = call_h(&closed, "POST", "/api/v1/auth/register", &[], Some(body)).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("signup_closed")));
 }

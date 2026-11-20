@@ -8,6 +8,10 @@
 #   ./run.sh docker        — вся платформа в контейнерах (docker compose)
 #   ./run.sh import-sqlite [файл] — перенести данные из старой базы SQLite (по умолчанию data/tip.db)
 #   ./run.sh set-password <логин> — новый пароль учётной записи (спросит пароль)
+#   ./run.sh create-admin <логин> <почта> — создать администратора (только так; спросит пароль)
+#   ./run.sh set-repo <адрес> [ветка] — откуда брать обновления (репозиторий на GitHub)
+#   ./run.sh update [-y]   — обновиться из репозитория: копия базы, новая версия, перезапуск
+#   ./run.sh version       — какая версия сейчас и есть ли новее
 #   ./run.sh backup [база] — резервная копия базы (по умолчанию tip) в папку backups/
 #   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое)
 #   ./run.sh prod          — всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
@@ -70,6 +74,25 @@ dc() {
   else sg docker -c "docker compose $(printf '%q ' "$@")"
   fi
 }
+# Боевой режим (./run.sh prod): контейнеры с Caddy. Команды для него — с обоими файлами compose.
+dcp() { dc -f docker-compose.yml -f docker-compose.prod.yml --profile app "$@"; }
+prod_running() { [ -n "$TIP_DOMAIN" ] && [ -n "$(dcp ps -q --status running core 2>/dev/null)" ]; }
+
+# Резервная копия базы в backups/ (хранятся 14 последних). Работает и локально, и в боевом режиме.
+backup_db() {
+  local db="${1:-tip}" out
+  mkdir -p backups
+  out="backups/$db-$(date +%Y%m%d-%H%M%S).sql.gz"
+  # --clean: при восстановлении старые таблицы сначала удаляются.
+  if prod_running; then dcp exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner
+  else dc exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner
+  fi | gzip > "$out"
+  gzip -t "$out"
+  chmod 600 "$out"
+  ls -1t backups/"$db"-*.sql.gz 2>/dev/null | tail -n +15 | xargs -r rm --
+  echo "Копия сохранена: $out ($(du -h "$out" | cut -f1))"
+}
+
 psql_db() { dc exec -T db psql -v ON_ERROR_STOP=1 -q -U tip -d "$@"; }
 db_url() { echo "postgres://tip:${TIP_DB_PASSWORD}@127.0.0.1:${TIP_DB_PORT:-5433}/$1"; }
 ensure_db() {  # создать базу, если её ещё нет
@@ -78,6 +101,62 @@ ensure_db() {  # создать базу, если её ещё нет
 
 case "$mode" in
   stop) dc --profile searxng --profile certstream stop; exit 0 ;;
+  create-admin|set-password)
+    # В боевом режиме база закрыта снаружи — команда выполняется внутри контейнера ядра.
+    if prod_running; then
+      if [ "$mode" = create-admin ]; then
+        [ -n "$3" ] || { echo "Использование: ./run.sh create-admin <логин> <почта>"; exit 2; }
+        read -r -s -p "Пароль для $2 (не короче 10 символов): " pw; echo
+        read -r -s -p "Ещё раз: " pw2; echo
+        [ "$pw" = "$pw2" ] || { echo "Пароли не совпали"; exit 1; }
+        printf '%s\n' "$pw" | dcp exec -T core tip-core create-admin "$2" "$3"; exit $?
+      fi
+      [ -n "$2" ] || { echo "Использование: ./run.sh set-password <логин или почта>"; exit 2; }
+      read -r -s -p "Новый пароль для $2: " pw; echo
+      printf '%s\n' "$pw" | dcp exec -T core tip-core set-password "$2"; exit $?
+    fi ;;
+  backup)
+    # В боевом режиме — копия прямо из работающего контейнера, без перезапуска базы.
+    if prod_running; then backup_db "${2:-tip}"; exit 0; fi ;;
+  set-repo)
+    [ -n "$2" ] || { echo "Использование: ./run.sh set-repo <адрес репозитория на GitHub> [ветка]"; exit 2; }
+    git rev-parse --git-dir >/dev/null 2>&1 || git init -q
+    if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$2"; else git remote add origin "$2"; fi
+    branch="${3:-main}"
+    if grep -q '^TIP_UPDATE_BRANCH=' .env; then sed -i "s|^TIP_UPDATE_BRANCH=.*|TIP_UPDATE_BRANCH=$branch|" .env; else echo "TIP_UPDATE_BRANCH=$branch" >> .env; fi
+    echo "Обновления будут браться из $2 (ветка $branch). Проверить: ./run.sh version"; exit 0 ;;
+  version|update)
+    git rev-parse --git-dir >/dev/null 2>&1 || { echo "Эта папка — не git-копия: обновлять можно только копию, скачанную через git clone (или задайте источник: ./run.sh set-repo <адрес>)"; exit 1; }
+    branch="${TIP_UPDATE_BRANCH:-main}"
+    url="$(git remote get-url origin 2>/dev/null)" || { echo "Источник обновлений не задан: ./run.sh set-repo <адрес репозитория>"; exit 1; }
+    echo "Сейчас: $(git log -1 --format='%h %ad  %s' --date=short 2>/dev/null || echo 'нет коммитов')"
+    echo "Источник: $url (ветка $branch)"
+    git fetch --quiet origin "$branch" || { echo "Не удалось связаться с репозиторием. Для закрытого репозитория нужен ключ доступа (deploy key)."; exit 1; }
+    if git rev-parse -q --verify HEAD >/dev/null; then new="$(git rev-list --count HEAD..FETCH_HEAD)"; else new="все"; fi
+    if [ "$new" = 0 ]; then echo "Уже последняя версия."; exit 0; fi
+    echo "Новых изменений: $new"; git log --oneline HEAD..FETCH_HEAD 2>/dev/null | head -20 || git log --oneline -5 FETCH_HEAD
+    [ "$mode" = version ] && { echo "Обновиться: ./run.sh update"; exit 0; }
+    # Обновляем только если здесь ничего не правили руками и новая версия продолжает эту.
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      echo "Здесь изменены файлы проекта — обновление остановлено, чтобы их не потерять:"; git status --short --untracked-files=no | head; exit 1
+    fi
+    if git rev-parse -q --verify HEAD >/dev/null && ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+      echo "Версия в репозитории не продолжает эту (история переписана или здесь свои коммиты) — обновление остановлено."; exit 1
+    fi
+    if [ "$2" != "-y" ]; then read -r -p "Обновить? [да/нет] " answer; [ "$answer" = "да" ] || { echo "Отменено."; exit 1; }; fi
+    old="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    if prod_running || [ -n "$(dc ps -q --status running db 2>/dev/null)" ]; then backup_db tip; else echo "База не запущена — копия не сделана."; fi
+    if [ -n "$old" ]; then git merge --ff-only --quiet FETCH_HEAD; else git checkout -q -B "$branch" FETCH_HEAD; fi
+    echo "Код обновлён до $(git log -1 --format='%h %s')."
+    if prod_running; then
+      echo "Пересобираю и перезапускаю контейнеры…"
+      TIP_VERSION="$(git log -1 --format='%h %ad' --date=short)" dcp up --build -d
+      echo "Готово: https://$TIP_DOMAIN. Таблицы базы обновятся сами при старте ядра."
+    else
+      echo "Перезапустите платформу: ./run.sh (или ./run.sh prod на сервере)."
+    fi
+    [ -n "$old" ] && echo "Если что-то пошло не так — откат кода: git reset --hard $old; база: ./run.sh restore <копия из backups/>"
+    exit 0 ;;
   certstream)
     # Свой certstream-server-go: читает журналы сертификатов и отдаёт поток новых доменов.
     grep -q '^COLLECTOR_CERTSTREAM_URL=' .env || echo "COLLECTOR_CERTSTREAM_URL=ws://127.0.0.1:${CERTSTREAM_PORT:-8091}/domains-only" >> .env
@@ -100,7 +179,8 @@ case "$mode" in
   prod)
     [ -n "$TIP_DOMAIN" ] || { echo "Впишите в .env строку TIP_DOMAIN=ваш.домен (для пробы на этом компьютере — localhost)"; exit 2; }
     shift
-    dc -f docker-compose.yml -f docker-compose.prod.yml --profile app up --build -d "$@"
+    TIP_VERSION="$(git log -1 --format='%h %ad' --date=short 2>/dev/null || echo dev)" \
+      dc -f docker-compose.yml -f docker-compose.prod.yml --profile app up --build -d "$@"
     echo "Платформа запущена: https://$TIP_DOMAIN${TIP_HTTPS_PORT:+:$TIP_HTTPS_PORT}"
     exit 0 ;;
   docker)
@@ -121,17 +201,7 @@ if [ "$COLLECTOR_CERTSTREAM_URL" = "ws://127.0.0.1:${CERTSTREAM_PORT:-8091}/doma
 fi
 
 case "$mode" in
-  backup)
-    db="${2:-tip}"
-    mkdir -p backups
-    out="backups/$db-$(date +%Y%m%d-%H%M%S).sql.gz"
-    # --clean: при восстановлении старые таблицы сначала удаляются.
-    dc exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner | gzip > "$out"
-    gzip -t "$out"
-    chmod 600 "$out"
-    # Храним 14 последних копий каждой базы.
-    ls -1t backups/"$db"-*.sql.gz 2>/dev/null | tail -n +15 | xargs -r rm --
-    echo "Копия сохранена: $out ($(du -h "$out" | cut -f1))"; exit 0 ;;
+  backup) backup_db "${2:-tip}"; exit 0 ;;
   restore)
     file="$2"; db="${3:-tip}"
     [ -f "$file" ] || { echo "Использование: ./run.sh restore <файл.sql.gz> [база]"; exit 2; }
@@ -165,6 +235,13 @@ case "$mode" in
     python3 scripts/sqlite_to_postgres.py "$src" | psql_db tip >/dev/null
     echo "Перенесено из $src: пользователей $(psql_db tip -tAc "SELECT COUNT(*) FROM users"), инцидентов $(psql_db tip -tAc "SELECT COUNT(*) FROM incidents"), заявок $(psql_db tip -tAc "SELECT COUNT(*) FROM requests")."
     exit 0 ;;
+  create-admin)
+    [ -n "$3" ] || { echo "Использование: ./run.sh create-admin <логин> <почта>"; exit 2; }
+    cargo build --release -p tip-core
+    read -r -s -p "Пароль для $2 (не короче 10 символов): " pw; echo
+    read -r -s -p "Ещё раз: " pw2; echo
+    [ "$pw" = "$pw2" ] || { echo "Пароли не совпали"; exit 1; }
+    printf '%s\n' "$pw" | TIP_DATABASE_URL="$(db_url tip)" target/release/tip-core create-admin "$2" "$3"; exit $? ;;
   set-password)
     [ -n "$2" ] || { echo "Использование: ./run.sh set-password <логин или почта>"; exit 2; }
     cargo build --release -p tip-core
@@ -183,10 +260,13 @@ fi
 
 if [ "$mode" = "demo" ]; then
   ensure_db tip_demo
-  export TIP_DATABASE_URL="$(db_url tip_demo)" TIP_ADMIN_EMAIL=admin@tip-demo.test
+  # Демо: администратор создаётся регистрацией (генератор данных регистрирует admin@tip-demo.test).
+  export TIP_DATABASE_URL="$(db_url tip_demo)" TIP_ADMIN_EMAIL=admin@tip-demo.test TIP_ADMIN_SIGNUP=1
 else
   export TIP_DATABASE_URL="$(db_url tip)"
 fi
+# Версия (коммит) — показывается администратору на странице «Сервисы».
+export TIP_VERSION="$(git log -1 --format='%h %ad' --date=short 2>/dev/null || echo dev)"
 # Для запуска без контейнеров токен сервисов новый на каждый запуск.
 export TIP_SERVICE_TOKEN="$(rand)"
 

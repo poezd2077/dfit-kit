@@ -17,12 +17,13 @@ export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
   const [needCode, setNeedCode] = useState(false);
+  const [remember, setRemember] = useState(true);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
-      if (isLogin) await auth.login(username, password, code);
+      if (isLogin) await auth.login(username, password, code, remember);
       else await auth.register(username, email, password);
       navigate('/', { replace: true });
     } catch (err) {
@@ -57,6 +58,11 @@ export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
                 aria-describedby="c-hint" value={code} onChange={(e) => setCode(e.target.value)} />
               <p className="note" id="c-hint">{t('sec.codeHint')}</p>
             </>
+          )}
+          {isLogin && (
+            <label className="check" style={{ marginTop: 10 }}>
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> {t('auth.remember')}
+            </label>
           )}
           <div className="actions"><button disabled={busy}>{isLogin ? t('auth.signIn') : t('auth.signUp')}</button></div>
         </div>

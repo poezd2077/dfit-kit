@@ -485,13 +485,18 @@ def urx_binary():
     return None
 
 
+# Имя сайта для urx: только буквы, цифры, «-» и «.», без «-» в начале частей —
+# иначе значение вроде «--output=x» ушло бы в urx как параметр.
+DOMAIN_RE = re.compile(r"^(?!-)[\w-]{1,63}(?:\.(?!-)[\w-]{1,63})+$")
+
+
 def urx_argv(binary, domain):
     # Только архивы (Wayback Machine, Common Crawl, AlienVault OTX). Сам сайт не открываем:
     # без robots.txt и sitemap.xml — на фишинговый сайт с нашего адреса не ходим. Без кэша urx:
     # результат хранит платформа.
-    return [binary, domain, "--providers", ARCHIVE_PROVIDERS, "--exclude-robots", "--exclude-sitemap",
+    return [binary, "--providers", ARCHIVE_PROVIDERS, "--exclude-robots", "--exclude-sitemap",
             "-f", "jsonl", "--no-progress", "--no-color", "--no-cache", "--timeout", "120", "--retries", "1",
-            "--max-time", str(URX_LIMIT_S - 20)]
+            "--max-time", str(URX_LIMIT_S - 20), "--", domain]
 
 
 class UrxArchiveModule(BaseModule):
@@ -516,6 +521,9 @@ class UrxArchiveModule(BaseModule):
             out.limitations.append("Сетевой доступ отключён в контексте")
             return out
         domain = _target_to_string(target).lower().removeprefix("www.")
+        if not DOMAIN_RE.match(domain) or "_" in domain:
+            out.errors.append("имя сайта выглядит неверно: %r" % domain[:80])
+            return out
         proc = await asyncio.create_subprocess_exec(
             *urx_argv(urx_binary(), domain), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})

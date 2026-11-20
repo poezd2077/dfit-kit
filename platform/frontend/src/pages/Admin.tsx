@@ -14,6 +14,7 @@ export function ServicesPage() {
   const toast = useToast();
   const qc = useQueryClient();
   const { data, error } = useQuery({ queryKey: ['services'], queryFn: () => get<{ services: Service[] }>('/services'), refetchInterval: 10_000 });
+  const version = useQuery({ queryKey: ['version'], queryFn: () => get<{ version: string }>('/version') });
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   if (error) return <ErrorPanel error={error} />;
@@ -28,7 +29,7 @@ export function ServicesPage() {
   };
   return (
     <div>
-      <PageHead title={t('svcs.title')} />
+      <PageHead title={t('svcs.title')} extra={version.data && <span className="dim mono">{t('svcs.version', { v: version.data.version })}</span>} />
       <div className="grid">
         <Panel title={t('svcs.list')}>
           {data.services.length ? (
