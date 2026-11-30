@@ -5,7 +5,8 @@ export type IncidentStatus = 'open' | 'closed';
 export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';
 
-export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string; totp_enabled?: boolean }
+export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string; totp_enabled?: boolean; must_enroll_2fa?: boolean }
+export interface SessionRow { id: string; current: boolean; created_at: string; last_seen: string; user_agent: string; address: string }
 export type Priority = 'low' | 'normal' | 'high' | 'critical';
 export interface IncidentRow {
   id: number; title: string; status: IncidentStatus; created_at: string; created_by: string;

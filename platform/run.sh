@@ -13,7 +13,8 @@
 #   ./run.sh update [-y]   — обновиться из репозитория: копия базы, новая версия, перезапуск
 #   ./run.sh version       — какая версия сейчас и есть ли новее
 #   ./run.sh backup [база] — резервная копия базы (по умолчанию tip) в папку backups/
-#   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое)
+#   ./run.sh restore <файл> [база] — восстановить базу из копии (заменяет её содержимое; для .age нужен TIP_BACKUP_KEY)
+#   ./run.sh backup-key    — один раз: ключи шифрования копий (age); на сервере остаётся только открытый
 #   ./run.sh prod          — всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
 #   ./run.sh searxng       — поднять свой поисковик SearXNG для поиска упоминаний номеров (один раз)
 #   ./run.sh certstream    — один раз: свой поток новых сертификатов для Collector Service (много трафика)
@@ -78,19 +79,56 @@ dc() {
 dcp() { dc -f docker-compose.yml -f docker-compose.prod.yml --profile app "$@"; }
 prod_running() { [ -n "$TIP_DOMAIN" ] && [ -n "$(dcp ps -q --status running core 2>/dev/null)" ]; }
 
+# Команда в контейнере базы — в боевом режиме и локально.
+db_exec() { if prod_running; then dcp exec -T db "$@"; else dc exec -T db "$@"; fi; }
+
+# Шифрование копий: age (apt install age) или совместимый rage (cargo install rage).
+age_bin() { command -v age || command -v rage || { [ -x "$HOME/.cargo/bin/rage" ] && echo "$HOME/.cargo/bin/rage"; }; }
+age_keygen_bin() { command -v age-keygen || command -v rage-keygen || { [ -x "$HOME/.cargo/bin/rage-keygen" ] && echo "$HOME/.cargo/bin/rage-keygen"; }; }
+
 # Резервная копия базы в backups/ (хранятся 14 последних). Работает и локально, и в боевом режиме.
+# Задан TIP_BACKUP_RECIPIENT (./run.sh backup-key) — копия шифруется открытым ключом: без закрытого ключа,
+# которого на сервере нет, её не прочитать.
 backup_db() {
-  local db="${1:-tip}" out
+  local db="${1:-tip}" out enc=""
   mkdir -p backups
   out="backups/$db-$(date +%Y%m%d-%H%M%S).sql.gz"
+  if [ -n "$TIP_BACKUP_RECIPIENT" ]; then
+    enc="$(age_bin)" || true
+    [ -n "$enc" ] || { echo "Задан TIP_BACKUP_RECIPIENT, но нет age: sudo apt install age (или cargo install rage). Копия не сделана."; return 1; }
+    out="$out.age"
+  fi
   # --clean: при восстановлении старые таблицы сначала удаляются.
-  if prod_running; then dcp exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner
-  else dc exec -T db pg_dump -U tip -d "$db" --clean --if-exists --no-owner
-  fi | gzip > "$out"
-  gzip -t "$out"
+  if [ -n "$enc" ]; then
+    db_exec pg_dump -U tip -d "$db" --clean --if-exists --no-owner | gzip | "$enc" -r "$TIP_BACKUP_RECIPIENT" > "$out"
+    head -c 21 "$out" | grep -q "age-encryption.org/v1" || { echo "Копия не зашифровалась — удаляю $out"; rm -f "$out"; return 1; }
+  else
+    db_exec pg_dump -U tip -d "$db" --clean --if-exists --no-owner | gzip > "$out"
+    gzip -t "$out"
+  fi
   chmod 600 "$out"
-  ls -1t backups/"$db"-*.sql.gz 2>/dev/null | tail -n +15 | xargs -r rm --
+  ls -1t backups/"$db"-*.sql.gz* 2>/dev/null | tail -n +15 | xargs -r rm --
   echo "Копия сохранена: $out ($(du -h "$out" | cut -f1))"
+  [ -n "$enc" ] || echo "Внимание: копия НЕ зашифрована. Для сервера: ./run.sh backup-key"
+}
+
+# Восстановление из копии (.sql.gz или зашифрованной .sql.gz.age — тогда нужен закрытый ключ TIP_BACKUP_KEY).
+restore_db() {
+  local file="$1" db="${2:-tip}"
+  [ -f "$file" ] || { echo "Использование: ./run.sh restore <файл.sql.gz[.age]> [база]"; return 2; }
+  if [ "${file%.age}" != "$file" ]; then
+    [ -n "$TIP_BACKUP_KEY" ] && [ -f "$TIP_BACKUP_KEY" ] || { echo "Копия зашифрована: укажите закрытый ключ, например TIP_BACKUP_KEY=~/tip-backup-key.txt ./run.sh restore $file"; return 2; }
+    [ -n "$(age_bin)" ] || { echo "Нет age: sudo apt install age"; return 1; }
+  fi
+  if [ "$TIP_YES" != "1" ]; then
+    read -r -p "Содержимое базы «$db» будет заменено копией из $file. Продолжить? [да/нет] " answer
+    [ "$answer" = "да" ] || { echo "Отменено."; return 1; }
+  fi
+  [ "$(db_exec psql -U tip -d tip -tAc "SELECT 1 FROM pg_database WHERE datname='$db'")" = "1" ] || db_exec psql -U tip -d tip -c "CREATE DATABASE $db" >/dev/null
+  if [ "${file%.age}" != "$file" ]; then "$(age_bin)" -d -i "$TIP_BACKUP_KEY" "$file" | gunzip
+  else gunzip -c "$file"
+  fi | db_exec psql -v ON_ERROR_STOP=1 -q -U tip -d "$db" >/dev/null
+  echo "База «$db» восстановлена из $file: инцидентов $(db_exec psql -U tip -d "$db" -tAc "SELECT COUNT(*) FROM incidents"), пользователей $(db_exec psql -U tip -d "$db" -tAc "SELECT COUNT(*) FROM users")."
 }
 
 psql_db() { dc exec -T db psql -v ON_ERROR_STOP=1 -q -U tip -d "$@"; }
@@ -117,7 +155,25 @@ case "$mode" in
     fi ;;
   backup)
     # В боевом режиме — копия прямо из работающего контейнера, без перезапуска базы.
-    if prod_running; then backup_db "${2:-tip}"; exit 0; fi ;;
+    if prod_running; then backup_db "${2:-tip}"; exit $?; fi ;;
+  restore)
+    if prod_running; then restore_db "$2" "$3"; exit $?; fi ;;
+  backup-key)
+    if [ -n "$TIP_BACKUP_RECIPIENT" ]; then echo "Ключ уже задан: TIP_BACKUP_RECIPIENT=$TIP_BACKUP_RECIPIENT"; exit 0; fi
+    keygen="$(age_keygen_bin)" || true
+    [ -n "$keygen" ] || { echo "Нет age-keygen: sudo apt install age (или cargo install rage)"; exit 1; }
+    key="$HOME/tip-backup-key.txt"
+    [ ! -e "$key" ] || { echo "Файл $key уже есть — не перезаписываю"; exit 1; }
+    (umask 077; "$keygen" -o "$key" 2>/dev/null)
+    pub="$(grep -o 'age1[0-9a-z]*' "$key" | head -1)"
+    [ -n "$pub" ] || { echo "Не удалось создать ключ"; exit 1; }
+    echo "TIP_BACKUP_RECIPIENT=$pub" >> .env
+    echo "Открытый ключ записан в .env — копии будут шифроваться им."
+    echo "ЗАКРЫТЫЙ ключ: $key"
+    echo "  Перенесите его на свой компьютер (и ещё в одно надёжное место), затем удалите с сервера:"
+    echo "  scp сервер:$key . && ssh сервер rm $key"
+    echo "  Без закрытого ключа зашифрованные копии восстановить нельзя."
+    exit 0 ;;
   set-repo)
     [ -n "$2" ] || { echo "Использование: ./run.sh set-repo <адрес репозитория на GitHub> [ветка]"; exit 2; }
     git rev-parse --git-dir >/dev/null 2>&1 || git init -q
@@ -201,18 +257,8 @@ if [ "$COLLECTOR_CERTSTREAM_URL" = "ws://127.0.0.1:${CERTSTREAM_PORT:-8091}/doma
 fi
 
 case "$mode" in
-  backup) backup_db "${2:-tip}"; exit 0 ;;
-  restore)
-    file="$2"; db="${3:-tip}"
-    [ -f "$file" ] || { echo "Использование: ./run.sh restore <файл.sql.gz> [база]"; exit 2; }
-    if [ "$TIP_YES" != "1" ]; then
-      read -r -p "Содержимое базы «$db» будет заменено копией из $file. Продолжить? [да/нет] " answer
-      [ "$answer" = "да" ] || { echo "Отменено."; exit 1; }
-    fi
-    ensure_db "$db"
-    gunzip -c "$file" | psql_db "$db" >/dev/null
-    echo "База «$db» восстановлена из $file: инцидентов $(psql_db "$db" -tAc "SELECT COUNT(*) FROM incidents"), пользователей $(psql_db "$db" -tAc "SELECT COUNT(*) FROM users")."
-    exit 0 ;;
+  backup) backup_db "${2:-tip}"; exit $? ;;
+  restore) restore_db "$2" "$3"; exit $? ;;
   demo-reset)
     psql_db tip -c "DROP DATABASE IF EXISTS tip_demo"
     echo "Демо-база удалена. Создать заново: ./run.sh demo"; exit 0 ;;

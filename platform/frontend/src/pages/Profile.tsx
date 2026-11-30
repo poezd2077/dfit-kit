@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
-import { post } from '../api';
+import { del, get, post } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import { PageHead, Panel } from '../ui';
+import type { SessionRow } from '../types';
+import { PageHead, Panel, Table } from '../ui';
 
 function PasswordForm() {
   const { t } = useTranslation();
@@ -100,6 +102,46 @@ function TwoFactor() {
   );
 }
 
+/** Коротко о браузере из User-Agent: «Firefox · Linux». */
+function browserOf(ua: string): string {
+  const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return [b, os].filter(Boolean).join(' · ') || ua.slice(0, 60) || '—';
+}
+
+function Sessions() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ['my-sessions'], queryFn: () => get<{ sessions: SessionRow[] }>('/me/sessions') });
+  const close = async (id: string) => {
+    try { await del('/me/sessions/' + id); toast.show(t('sess.closed')); } catch (e) { toast.error(e); }
+    await qc.invalidateQueries({ queryKey: ['my-sessions'] });
+  };
+  const closeOthers = async () => {
+    try { const r = await del<{ closed: number }>('/me/sessions/others'); toast.show(t('sess.closedN', { n: r.closed })); } catch (e) { toast.error(e); }
+    await qc.invalidateQueries({ queryKey: ['my-sessions'] });
+  };
+  const list = data?.sessions ?? [];
+  return (
+    <Panel title={t('sess.title')} right={list.length} flush={false}>
+      <Table heads={[t('sess.device'), t('sess.address'), t('sess.since'), t('sess.lastSeen'), '']}>
+        {list.map((s) => (
+          <tr key={s.id}>
+            <td>{browserOf(s.user_agent)}{s.current && <> <span className="tag up">{t('sess.current')}</span></>}</td>
+            <td className="mono dim">{s.address || '—'}</td>
+            <td className="mono dim">{s.created_at}</td>
+            <td className="mono dim">{s.last_seen}</td>
+            <td className="num">{!s.current && <button className="ghost small" onClick={() => void close(s.id)}>{t('sess.close')}</button>}</td>
+          </tr>
+        ))}
+      </Table>
+      {list.length > 1 && <div className="actions"><button className="ghost" onClick={() => void closeOthers()}>{t('sess.closeOthers')}</button></div>}
+      <p className="note">{t('sess.hint')}</p>
+    </Panel>
+  );
+}
+
 export function ProfilePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -107,10 +149,12 @@ export function ProfilePage() {
   return (
     <div>
       <PageHead title={t('sec.profile')} extra={<span className="dim mono">{user.username} · {user.email ?? '—'} · {t('role.' + user.role)}</span>} />
+      {user.must_enroll_2fa && <p className="banner warn">{t('sess.mustEnroll')}</p>}
       <div className="grid g2">
         <PasswordForm />
         <TwoFactor />
       </div>
+      <div style={{ marginTop: 16 }}><Sessions /></div>
     </div>
   );
 }

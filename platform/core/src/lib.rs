@@ -86,6 +86,10 @@ pub struct AppState {
     signup_open: bool,
     /// Кука сессии только по HTTPS (за Caddy на VPS).
     cookie_secure: bool,
+    /// Администратор и следователь без двухфакторного входа могут только включить его.
+    require_2fa: bool,
+    /// Через сколько дней удалять старые результаты OSINT и находки; 0 — не удалять.
+    retention_days: i64,
 }
 
 impl AppState {
@@ -105,7 +109,25 @@ impl AppState {
             admin_signup: false,
             signup_open: true,
             cookie_secure: false,
+            require_2fa: false,
+            retention_days: 0,
         }
+    }
+
+    pub fn with_require_2fa(mut self, on: bool) -> Self {
+        self.require_2fa = on;
+        self
+    }
+
+    /// Пул базы — для тестов, которые готовят данные напрямую.
+    #[doc(hidden)]
+    pub fn db(&self) -> &PgPool {
+        &self.db
+    }
+
+    pub fn with_retention_days(mut self, days: i64) -> Self {
+        self.retention_days = days.max(0);
+        self
     }
 
     /// Разрешить становиться администратором через регистрацию (демо-режим и тесты).
@@ -661,6 +683,8 @@ pub struct AuthUser {
     role: String,
     token_hash: String,
     totp_enabled: bool,
+    /// Обязателен двухфакторный вход, а он не включён: доступны только профиль и включение 2FA.
+    must_enroll_2fa: bool,
 }
 
 impl AuthUser {
@@ -677,7 +701,7 @@ impl AuthUser {
     fn json(&self) -> Value {
         json!({
             "id": self.id, "username": self.username, "email": self.email, "role": self.role,
-            "totp_enabled": self.totp_enabled,
+            "totp_enabled": self.totp_enabled, "must_enroll_2fa": self.must_enroll_2fa,
         })
     }
 }
@@ -716,7 +740,26 @@ impl FromRequestParts<AppState> for AuthUser {
         .fetch_optional(&state.db)
         .await?;
         let (id, username, role, email, totp_enabled) = row.ok_or_else(ApiError::unauthorized)?;
-        Ok(AuthUser { id, username, email, role, token_hash, totp_enabled })
+        let must_enroll_2fa = state.require_2fa && (role == "admin" || role == "investigator") && !totp_enabled;
+        if must_enroll_2fa {
+            // Пока не включён двухфакторный вход — только профиль, смена пароля, включение 2FA и выход.
+            let path = parts.uri.path();
+            let path = path.strip_prefix("/api/v1").unwrap_or(path);
+            const ALLOWED: [&str; 6] = ["/me", "/me/password", "/me/totp/setup", "/me/totp/enable", "/auth/logout", "/me/sessions"];
+            if !ALLOWED.contains(&path) {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "totp_setup_required",
+                    "Для этой роли обязателен двухфакторный вход: включите его в профиле",
+                ));
+            }
+        }
+        // Время последнего запроса для списка сессий — не чаще раза в 5 минут, чтобы не писать в базу на каждый запрос.
+        let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1 AND last_seen < now() - interval '5 minutes'")
+            .bind(&token_hash)
+            .execute(&state.db)
+            .await;
+        Ok(AuthUser { id, username, email, role, token_hash, totp_enabled, must_enroll_2fa })
     }
 }
 
@@ -949,12 +992,20 @@ async fn login(State(st): State<AppState>, parts: Parts, ApiJson(c): ApiJson<Cre
     sqlx::query(&format!("DELETE FROM sessions WHERE expires_at <= {NOW_EPOCH}"))
         .execute(&mut *db)
         .await?;
+    let agent: String = parts
+        .headers
+        .get(header::USER_AGENT)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).chars().filter(|c| !c.is_control()).take(300).collect())
+        .unwrap_or_default();
+    let address = client_address(&st, &parts).unwrap_or_default();
     sqlx::query(&format!(
-        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, {NOW_EPOCH} + $3)"
+        "INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, address) VALUES ($1, $2, {NOW_EPOCH} + $3, $4, $5)"
     ))
     .bind(sha256_hex(&token))
     .bind(id)
     .bind(if c.remember { SESSION_DAYS } else { SHORT_SESSION_DAYS } * 86400)
+    .bind(&agent)
+    .bind(&address)
     .execute(&mut *db)
     .await?;
     audit(&mut db, Some(id), "login.ok", &username).await;
@@ -1092,6 +1143,112 @@ async fn version(user: AuthUser) -> ApiResult {
     user.require_admin()?;
     let v = std::env::var("TIP_VERSION").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "dev".into());
     ok(json!({ "success": true, "version": v }))
+}
+
+/// Мои сессии: где и когда я вошёл. Номер сессии — начало отпечатка токена (сам токен не раскрывается).
+async fn my_sessions(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(&format!(
+        "SELECT token_hash, {created}, {seen}, user_agent, address, expires_at FROM sessions
+         WHERE user_id = $1 AND expires_at > {NOW_EPOCH} ORDER BY last_seen DESC",
+        created = ts("created_at"),
+        seen = ts("last_seen")
+    ))
+    .bind(user.id)
+    .fetch_all(&st.db)
+    .await?;
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|(hash, created, seen, agent, address, expires)| {
+            json!({ "id": &hash[..16], "current": hash == user.token_hash, "created_at": created, "last_seen": seen,
+                    "user_agent": agent, "address": address, "expires_at": expires })
+        })
+        .collect();
+    ok(json!({ "success": true, "sessions": list }))
+}
+
+/// Закрыть одну свою сессию (например, на потерянном телефоне).
+async fn close_session(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult {
+    if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::bad("Неверный номер сессии"));
+    }
+    if user.token_hash.starts_with(&id) {
+        return Err(ApiError::bad("Это текущая сессия — для неё есть «Выйти»"));
+    }
+    let mut db = st.db.acquire().await?;
+    let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND left(token_hash, 16) = $2")
+        .bind(user.id)
+        .bind(&id)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(ApiError::not_found("Сессия"));
+    }
+    audit(&mut db, Some(user.id), "session.close", &user.username).await;
+    ok(json!({ "success": true }))
+}
+
+/// Выйти на всех устройствах, кроме этого.
+async fn close_other_sessions(State(st): State<AppState>, user: AuthUser) -> ApiResult {
+    let mut db = st.db.acquire().await?;
+    let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user.id)
+        .bind(&user.token_hash)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
+    audit(&mut db, Some(user.id), "session.close_others", &format!("{}: закрыто {n}", user.username)).await;
+    ok(json!({ "success": true, "closed": n }))
+}
+
+/// Срок хранения: удаляем старые результаты проверок и находки. Журнал действий и инциденты не трогаем.
+/// Возвращает (сведений OSINT, проверок ников, находок).
+pub async fn retention_tick(st: &AppState) -> Result<(u64, u64, u64), ApiError> {
+    if st.retention_days <= 0 {
+        return Ok((0, 0, 0));
+    }
+    let days = st.retention_days as i32;
+    let osint = sqlx::query(
+        "DELETE FROM indicator_osint
+         WHERE GREATEST(COALESCE(offline_at, '-infinity'), COALESCE(mentions_at, '-infinity')) < now() - make_interval(days => $1)",
+    )
+    .bind(days)
+    .execute(&st.db)
+    .await?
+    .rows_affected();
+    let nicks = sqlx::query("DELETE FROM username_osint WHERE checked_at < now() - make_interval(days => $1)")
+        .bind(days)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    // Отклонённые — по дате решения; непросмотренные — если их давно никто не видел в источниках.
+    let findings = sqlx::query(
+        "DELETE FROM findings WHERE (status = 'rejected' AND reviewed_at < now() - make_interval(days => $1))
+            OR (status = 'new' AND last_seen < now() - make_interval(days => $1))",
+    )
+    .bind(days)
+    .execute(&st.db)
+    .await?
+    .rows_affected();
+    if osint + nicks + findings > 0 {
+        let mut db = st.db.acquire().await?;
+        audit(&mut db, None, "retention", &format!(
+            "старше {days} дн. удалено: сведений OSINT {osint}, проверок ников {nicks}, находок {findings}"
+        ))
+        .await;
+    }
+    Ok((osint, nicks, findings))
+}
+
+/// Срок хранения проверяется раз в сутки (первый раз — через минуту после запуска).
+pub async fn retention_loop(st: AppState) {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    loop {
+        if let Err(e) = retention_tick(&st).await {
+            eprintln!("[retention] {}", e.message);
+        }
+        tokio::time::sleep(Duration::from_secs(86_400)).await;
+    }
 }
 
 async fn me(user: AuthUser) -> ApiResult {
@@ -4066,6 +4223,9 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/me/totp/setup", post(totp_setup))
         .route("/me/totp/enable", post(totp_enable))
         .route("/me/totp/disable", post(totp_disable))
+        .route("/me/sessions", get(my_sessions))
+        .route("/me/sessions/others", delete(close_other_sessions))
+        .route("/me/sessions/{id}", delete(close_session))
         .route("/users/{id}/password", post(admin_set_password))
         .route("/incidents", get(list_incidents).post(create_incident))
         .route("/incidents/{id}", get(get_incident).patch(update_incident).delete(delete_incident))

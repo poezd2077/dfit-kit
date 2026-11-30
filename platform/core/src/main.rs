@@ -95,16 +95,34 @@ async fn main() {
     }
     let signup_open = env::var("TIP_SIGNUP").map(|v| v != "off" && v != "0").unwrap_or(true);
     let cookie_secure = flag("TIP_COOKIE_SECURE");
+    // Обязательный двухфакторный вход для администраторов и следователей (в ./run.sh prod — включён).
+    let require_2fa = flag("TIP_REQUIRE_2FA");
+    // Срок хранения результатов OSINT и находок, дней; 0 — не удалять. По умолчанию — год.
+    let retention_days = env::var("TIP_RETENTION_DAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(365);
     // За обратным прокси (Caddy) адрес клиента приходит в заголовке X-Forwarded-For.
     let trust_proxy = env::var("TIP_TRUST_PROXY").map(|v| v == "1" || v == "true").unwrap_or(false);
+    // На сервере (кука только по HTTPS) база должна быть чистой: демо-данные со случайными номерами
+    // нельзя проверять во внешних источниках — номера могут принадлежать настоящим людям.
+    if cookie_secure {
+        let demo: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email LIKE '%@tip-demo.test'")
+            .fetch_one(&db)
+            .await
+            .unwrap_or(0);
+        if demo > 0 {
+            eprintln!("[warn] в базе есть демо-учётные записи ({demo}): на сервере нужна чистая база без демо-данных");
+        }
+    }
     let state = tip_core::AppState::new(db, service_token)
         .with_admin_email(admin_email)
         .with_trusted_proxy(trust_proxy)
         .with_admin_signup(admin_signup)
         .with_signup_open(signup_open)
-        .with_cookie_secure(cookie_secure);
+        .with_cookie_secure(cookie_secure)
+        .with_require_2fa(require_2fa)
+        .with_retention_days(retention_days);
     tokio::spawn(tip_core::health_loop(state.clone()));
     tokio::spawn(tip_core::osint_loop(state.clone()));
+    tokio::spawn(tip_core::retention_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");
     println!("tip-core запущен: http://{addr}  (база: {}, веб: {web_dir})", safe_url(&url));

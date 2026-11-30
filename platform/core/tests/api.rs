@@ -1563,3 +1563,102 @@ async fn the_admin_role_is_never_given_by_signup_on_a_server() {
     let (s, _, v) = call_h(&closed, "POST", "/api/v1/auth/register", &[], Some(body)).await;
     assert_eq!((s, v["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("signup_closed")));
 }
+
+#[tokio::test]
+async fn staff_must_enable_two_factor_before_working() {
+    let st = state().await;
+    let (admin, _inv, citizen) = three_roles(&tip_core::build_app(st.clone(), "frontend/dist")).await;
+    // Требование включается после раздачи ролей (как при обновлении сервера, где пользователи уже есть).
+    let app = tip_core::build_app(st.with_require_2fa(true), "frontend/dist");
+    // Администратор без 2FA видит только профиль: работа закрыта, пока не включит.
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&admin), None).await;
+    assert_eq!(v["user"]["must_enroll_2fa"], true);
+    let (s, v) = call(&app, "GET", "/api/v1/incidents", Some(&admin), None).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("totp_setup_required")));
+    assert_eq!(call(&app, "GET", "/api/v1/users", Some(&admin), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&app, "GET", "/api/v1/me/sessions", Some(&admin), None).await.0, StatusCode::OK);
+    // Обычному пользователю 2FA не обязателен.
+    let (_, v) = call(&app, "GET", "/api/v1/me", Some(&citizen), None).await;
+    assert_eq!(v["user"]["must_enroll_2fa"], false);
+    assert_eq!(call(&app, "GET", "/api/v1/incidents", Some(&citizen), None).await.0, StatusCode::OK);
+    // Включил — работа открыта.
+    let (s, v) = call(&app, "POST", "/api/v1/me/totp/setup", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let secret = v["secret"].as_str().unwrap().to_string();
+    let code = tip_core::totp_code(&secret, tip_core::totp_step_now()).unwrap();
+    assert_eq!(call(&app, "POST", "/api/v1/me/totp/enable", Some(&admin), Some(json!({ "code": code }))).await.0, StatusCode::OK);
+    assert_eq!(call(&app, "GET", "/api/v1/incidents", Some(&admin), None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sessions_are_listed_and_can_be_closed_remotely() {
+    let app = app().await;
+    signup(&app, "owner").await;
+    let creds = json!({ "username": "owner", "password": "test-password-1" });
+    let mut tokens = Vec::new();
+    for agent in ["Firefox на ноутбуке", "Chrome на телефоне", "Safari на планшете"] {
+        let (_, _, v) = call_h(&app, "POST", "/api/v1/auth/login", &[("user-agent", agent)], Some(creds.clone())).await;
+        tokens.push(v["token"].as_str().unwrap().to_string());
+    }
+    let (s, v) = call(&app, "GET", "/api/v1/me/sessions", Some(&tokens[0]), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let list = v["sessions"].as_array().unwrap();
+    assert_eq!(list.len(), 4, "регистрация в тестах тоже входит");
+    let me = list.iter().find(|x| x["current"] == true).unwrap();
+    assert_eq!(me["user_agent"], "Firefox на ноутбуке");
+    let phone = list.iter().find(|x| x["user_agent"] == "Chrome на телефоне").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(phone.len(), 16);
+
+    // Закрыть потерянный телефон; текущую сессию так закрыть нельзя.
+    let (s, _) = call(&app, "DELETE", &format!("/api/v1/me/sessions/{phone}"), Some(&tokens[0]), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(call(&app, "GET", "/api/v1/me", Some(&tokens[1]), None).await.0, StatusCode::UNAUTHORIZED);
+    let mine = me["id"].as_str().unwrap();
+    assert_eq!(call(&app, "DELETE", &format!("/api/v1/me/sessions/{mine}"), Some(&tokens[0]), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, "DELETE", "/api/v1/me/sessions/zzzz", Some(&tokens[0]), None).await.0, StatusCode::BAD_REQUEST);
+    // Чужую сессию не закрыть: другой пользователь не видит и не находит её.
+    let other = signup(&app, "other").await;
+    let (s, _) = call(&app, "DELETE", &format!("/api/v1/me/sessions/{}", list.iter().find(|x| x["user_agent"] == "Safari на планшете").unwrap()["id"].as_str().unwrap()), Some(&other), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // Выйти везде, кроме этого устройства.
+    let (_, v) = call(&app, "DELETE", "/api/v1/me/sessions/others", Some(&tokens[0]), None).await;
+    assert_eq!(v["closed"], 2);
+    assert_eq!(call(&app, "GET", "/api/v1/me", Some(&tokens[2]), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, "GET", "/api/v1/me", Some(&tokens[0]), None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn old_osint_results_and_findings_expire() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let (_admin, inv, _citizen) = three_roles(&app).await;
+    let body = json!({ "title": "x", "indicators": [{ "type": "phone", "value": "+77001112233" }] });
+    call(&app, "POST", "/api/v1/incidents", Some(&inv), Some(body)).await;
+    let items = json!({ "items": [
+        { "source": "ct", "type": "domain", "value": "old-new.test" },
+        { "source": "ct", "type": "domain", "value": "fresh.test" },
+        { "source": "ct", "type": "domain", "value": "old-rejected.test" } ] });
+    internal(&app, "POST", "/api/v1/internal/findings", "test-token", Some(items)).await;
+    let (_, v) = call(&app, "GET", "/api/v1/findings", Some(&inv), None).await;
+    let id_of = |name: &str| v["findings"].as_array().unwrap().iter().find(|f| f["value"] == name).unwrap()["id"].as_i64().unwrap();
+    call(&app, "POST", "/api/v1/findings/reject", Some(&inv), Some(json!({ "ids": [id_of("old-rejected.test")] }))).await;
+    // Состарим записи прямо в базе: сведения OSINT о номере и две находки — на 400 дней.
+    for sql in [
+        "INSERT INTO indicator_osint (type, value, offline, offline_at) VALUES ('phone', '+77001112233', '{}', now() - interval '400 days')",
+        "INSERT INTO indicator_osint (type, value, offline, offline_at) VALUES ('email', 'fresh@x.test', '{}', now())",
+        "UPDATE findings SET last_seen = now() - interval '400 days' WHERE value = 'old-new.test'",
+        "UPDATE findings SET reviewed_at = now() - interval '400 days' WHERE value = 'old-rejected.test'",
+    ] {
+        sqlx::query(sql).execute(st.db()).await.unwrap();
+    }
+
+    // Без срока хранения ничего не удаляется.
+    assert_eq!(tip_core::retention_tick(&st).await.unwrap(), (0, 0, 0));
+    let st = st.with_retention_days(365);
+    let (osint, _, findings) = tip_core::retention_tick(&st).await.unwrap();
+    assert_eq!((osint, findings), (1, 2), "старые сведения и находки удалены, свежая находка осталась");
+    let (_, v) = call(&app, "GET", "/api/v1/findings", Some(&inv), None).await;
+    assert_eq!(v["findings"][0]["value"], "fresh.test");
+    let (_, v) = call(&app, "GET", "/api/v1/audit", Some(&_admin), None).await;
+    assert!(v["entries"].as_array().unwrap().iter().any(|e| e["action"] == "retention"));
+}

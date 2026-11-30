@@ -38,12 +38,13 @@ function Header() {
   const staff = isStaff(user.role);
   // Сети, граф и поиск раскрывают номера и адреса, поэтому обычному пользователю их нет.
   const links: [string, string][] = [['/', t('nav.dashboard')], ['/incidents', t('nav.incidents')], ['/requests', t('nav.requests')]];
-  if (staff) links.push(['/findings', t('nav.findings')], ['/networks', t('nav.networks')], ['/graph', t('nav.graph')]);
-  if (isAdmin(user.role)) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
+  if (user.must_enroll_2fa) links.length = 0;
+  if (staff && !user.must_enroll_2fa) links.push(['/findings', t('nav.findings')], ['/networks', t('nav.networks')], ['/graph', t('nav.graph')]);
+  if (isAdmin(user.role) && !user.must_enroll_2fa) links.push(['/services', t('nav.services')], ['/users', t('nav.users')], ['/audit', t('nav.audit')]);
   return (
     <header id="top">
       <Link className="brand" to="/"><span className="mark">◆</span>TIP</Link>
-      {staff ? <SearchBox /> : <span className="search" />}
+      {staff && !user.must_enroll_2fa ? <SearchBox /> : <span className="search" />}
       <nav aria-label="Разделы">
         {links.map(([to, text]) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => (isActive ? 'on' : undefined)}>{text}</NavLink>
@@ -73,6 +74,15 @@ export function App() {
             <Route path="*" element={<LoginPage mode="login" />} />
           </Routes>
         </main>
+      </>
+    );
+  }
+  // Для этой роли обязателен двухфакторный вход: пока он не включён — только профиль.
+  if (user.must_enroll_2fa) {
+    return (
+      <>
+        <Header />
+        <main><Routes><Route path="*" element={<ProfilePage />} /></Routes></main>
       </>
     );
   }

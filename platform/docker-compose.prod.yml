@@ -26,6 +26,10 @@ services:
       TIP_COOKIE_SECURE: "1"
       # Регистрация на сайте: on — открыта (роль «пользователь»), off — учётные записи выдаёт администратор.
       TIP_SIGNUP: ${TIP_SIGNUP:-on}
+      # Администратор и следователь без двухфакторного входа могут только включить его.
+      TIP_REQUIRE_2FA: ${TIP_REQUIRE_2FA:-1}
+      # Через сколько дней удалять старые результаты OSINT и находки.
+      TIP_RETENTION_DAYS: ${TIP_RETENTION_DAYS:-365}
 
   db:
     ports: !reset []

@@ -300,3 +300,5 @@ input.narrow { max-width: 130px; }
 .row.tabs select { max-width: 260px; }
 button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
 button.small { padding: 2px 8px; font-size: 11px; }
+.banner { border: 1px solid var(--line2); padding: 10px 12px; margin: 0 0 14px; }
+.banner.warn { border-color: var(--warn); color: var(--warn); }

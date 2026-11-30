@@ -162,6 +162,13 @@ export const ru = {
     inDb: 'есть в базе: {{n}}', profiles: 'профилей: {{n}}', none: 'Вариантов нет.',
     caution: 'Вариант — только догадка: такой ник может принадлежать кому угодно. Проверка через Maigret отправит его на 500 сайтов.',
   },
+  sess: {
+    title: 'Где я вошёл', device: 'Браузер', address: 'Адрес', since: 'Вход (UTC)', lastSeen: 'Последний запрос (UTC)',
+    current: 'это устройство', close: 'Выйти там', closeOthers: 'Выйти на всех остальных устройствах',
+    closed: 'Сессия закрыта', closedN: 'Закрыто сессий: {{n}}',
+    hint: 'Не узнаёте вход — закройте его и смените пароль.',
+    mustEnroll: 'Для вашей роли обязателен двухфакторный вход. Включите его ниже — после этого откроются остальные разделы.',
+  },
   sec: {
     profile: 'Профиль', code: 'Код из приложения', codeHint: 'Шесть цифр из приложения-аутентификатора', password: 'Пароль',
     changePassword: 'Сменить пароль', current: 'Текущий пароль', newPassword: 'Новый пароль · не короче 10 символов', changed: 'Пароль изменён. Другие ваши сессии закрыты.',
@@ -349,6 +356,13 @@ export const en: Dict = {
     inDb: 'in database: {{n}}', profiles: 'profiles: {{n}}', none: 'No variants.',
     caution: 'A variant is only a guess: such a username may belong to anyone. Checking with Maigret sends it to 500 sites.',
   },
+  sess: {
+    title: 'Where I am signed in', device: 'Browser', address: 'Address', since: 'Signed in (UTC)', lastSeen: 'Last request (UTC)',
+    current: 'this device', close: 'Sign out there', closeOthers: 'Sign out on all other devices',
+    closed: 'Session closed', closedN: 'Sessions closed: {{n}}',
+    hint: 'Do not recognise a sign-in — close it and change your password.',
+    mustEnroll: 'Two-factor sign-in is required for your role. Enable it below — the other sections will open after that.',
+  },
   sec: {
     profile: 'Profile', code: 'Authenticator code', codeHint: 'Six digits from your authenticator app', password: 'Password',
     changePassword: 'Change password', current: 'Current password', newPassword: 'New password · at least 10 characters', changed: 'Password changed. Your other sessions are closed.',
@@ -533,6 +547,13 @@ export const kk: Dict = {
     hintNick: 'Осыған ұқсас лақап аттар: әріп ауыстыру (l↔1, o↔0, rn↔m), әріпті түсіріп тастау, әріптің орнына сан — екінші аккаунттарға тән. Желісіз құрылады.',
     inDb: 'базада бар: {{n}}', profiles: 'профильдер: {{n}}', none: 'Нұсқа жоқ.',
     caution: 'Нұсқа — тек болжам: мұндай лақап ат кез келген адамдікі болуы мүмкін. Maigret арқылы тексеру оны 500 сайтқа жібереді.',
+  },
+  sess: {
+    title: 'Қайда кірдім', device: 'Браузер', address: 'Мекенжай', since: 'Кіру (UTC)', lastSeen: 'Соңғы сұрау (UTC)',
+    current: 'осы құрылғы', close: 'Сол жерден шығу', closeOthers: 'Басқа барлық құрылғылардан шығу',
+    closed: 'Сессия жабылды', closedN: 'Жабылған сессиялар: {{n}}',
+    hint: 'Кіруді танымасаңыз — оны жабыңыз және құпиясөзді ауыстырыңыз.',
+    mustEnroll: 'Сіздің рөліңіз үшін екі факторлы кіру міндетті. Оны төменде қосыңыз — содан кейін басқа бөлімдер ашылады.',
   },
   sec: {
     profile: 'Профиль', code: 'Қолданбадағы код', codeHint: 'Аутентификатор қолданбасындағы алты сан', password: 'Құпиясөз',
