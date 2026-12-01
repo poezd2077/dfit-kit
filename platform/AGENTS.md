@@ -37,10 +37,11 @@
 `{"success": false, "error": {"code", "message"}}`; сервис сам шлёт `POST /api/v1/internal/services/register`.
 
 ## Где что в коде
-- `core/src/lib.rs` (~4300 строк, вся логика ядра; разделы помечены `// ---------- … ----------`):
-  `AppState` и его `with_*`, `ApiError`, `normalize()` (проверка и приведение индикаторов — **все значения
-  проходят через неё**), `AuthUser` (кука или Bearer, CSRF, обязательный 2FA), инциденты, OSINT
-  (`CHECKS` на стороне сервиса, `osint_tick`, `osint_check`, `username_check`), находки, сети, `build_app` (маршруты).
+- `core/src/lib.rs` — `AppState`, `ApiError`, `build_app`, общий импорт и публичный API.
+  Логика разнесена по модулям: `auth.rs` (сессии, пароли, TOTP), `indicators.rs` (`normalize`, `mask`),
+  `incidents.rs`, `requests.rs`, `services.rs` (реестр и вызовы), `osint.rs`, `findings.rs`, `networks.rs`,
+  `admin.rs`, `dashboard.rs`, `analyzer.rs`, `notifications.rs`, `csv.rs`, `db.rs` (миграции и хранение).
+  `reports.rs` собирает отчёты, `report_data.rs` читает сохранённые результаты OSINT, `report.rs` рисует PDF.
 - `core/src/main.rs` — переменные окружения, команды `migrate`, `set-password`, `create-admin`.
 - `core/tests/api.rs` — интеграционные тесты; поддельные сервисы — `fake_*_service`.
 - `core/migrations/` — `NNNN_имя.sql`, применяются при старте ядра. **Только добавлять новые**, старые не менять.
