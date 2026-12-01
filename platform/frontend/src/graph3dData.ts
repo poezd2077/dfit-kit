@@ -1,4 +1,4 @@
-import { separateLayout } from './graphLayout';
+import { assignGroups } from './graphLayout';
 import type { GraphData, GraphNode } from './types';
 import { incidentPath, indicatorPath, networkColor, TYPE_COLORS } from './util';
 
@@ -17,30 +17,54 @@ export function escapeGraphLabel(label: string): string {
   return label.replace(/[&<>"']/g, (c) => entities[c]);
 }
 
-/** Центры на сфере: порядок узлов и фильтрация других сетей не меняют направление сети. */
-export function networkCenter(key: string, radius: number): Point3D {
-  let hash = 2166136261;
-  for (const c of key) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
-  const u = (hash >>> 0) / 4294967296;
-  const v = (Math.imul(hash, 2246822519) >>> 0) / 4294967296;
-  const z = 2 * u - 1, angle = v * Math.PI * 2;
-  const r = Math.sqrt(1 - z * z) * radius;
-  return { x: Math.cos(angle) * r, y: Math.sin(angle) * r, z: z * radius };
+/** Равномерная сфера Фибоначчи: соседние номера сетей не слипаются в одном секторе. */
+function spherePoint(index: number, count: number, radius: number): Point3D {
+  if (count <= 1) return { x: 0, y: 0, z: 0 };
+  const y = 1 - 2 * (index + 0.5) / count;
+  const r = Math.sqrt(1 - y * y) * radius;
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  return { x: Math.cos(angle) * r, y: y * radius, z: Math.sin(angle) * r };
 }
 
 /** Копии обязательны: движок меняет координаты узлов и концы рёбер. */
 export function graph3dData(data: GraphData, colorBy: 'status' | 'network' = 'status') {
-  const ordered = { ...data, nodes: [...data.nodes].sort((a,b) => a.id.localeCompare(b.id)),
-    edges: [...data.edges].sort((a,b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target)) };
-  const layout = separateLayout(ordered, true);
-  const groups = layout.groupOf;
-  const centers = new Map(layout.groups.map((g) => [g.key, { x: g.x, y: -g.y, z: networkCenter(g.key, Math.min(120, g.r * 0.7)).z }]));
+  const ordered = [...data.nodes].sort((a,b) => a.id.localeCompare(b.id));
+  const groups = assignGroups({ ...data, nodes: ordered }, true);
+  const members = new Map<string, GraphNode[]>();
+  const neighbors = new Map<string, string[]>();
+  for (const e of data.edges) {
+    if (!neighbors.has(e.target)) neighbors.set(e.target, []);
+    neighbors.get(e.target)!.push(e.source);
+  }
+  for (const n of ordered) {
+    const key = groups.get(n.id) ?? 'singles';
+    if (!members.has(key)) members.set(key, []);
+    members.get(key)!.push(n);
+  }
+  const keys = [...members.keys()].sort();
+  const radii = new Map(keys.map((key) => [key, 24 + 12 * Math.cbrt(members.get(key)!.length)]));
+  const radius = keys.length <= 1 ? 0 : Math.max(100, Math.max(...radii.values()) * Math.sqrt(keys.length) * 0.9);
+  const centers = new Map(keys.map((key, i) => [key, spherePoint(i, keys.length, radius)]));
+  const offsets = new Map<string, Point3D>();
+  for (const key of keys) {
+    const local = members.get(key)!;
+    const r = radii.get(key)!;
+    const incidents = local.filter((n) => n.kind === 'incident');
+    const indicators = local.filter((n) => n.kind === 'indicator');
+    incidents.forEach((n, i) => offsets.set(n.id, spherePoint(i, incidents.length, r * 0.85)));
+    const hubs = indicators.filter((n) => (neighbors.get(n.id)?.length ?? 0) > 1);
+    hubs.forEach((n, i) => offsets.set(n.id, spherePoint(i, hubs.length, r * 0.3)));
+    const leaves = indicators.filter((n) => !offsets.has(n.id));
+    leaves.forEach((n, i) => {
+      const parent = offsets.get(neighbors.get(n.id)?.[0] ?? '');
+      const delta = spherePoint(i, Math.max(2, leaves.length), r * 0.15);
+      offsets.set(n.id, parent ? { x: parent.x + delta.x, y: parent.y + delta.y, z: parent.z + delta.z } : delta);
+    });
+  }
   const index = new Map<string, Node3D>();
   const nodes = [...data.nodes].sort((a, b) => a.id.localeCompare(b.id)).map((n): Node3D => {
     const center = centers.get(groups.get(n.id) ?? 'singles') ?? { x: 0, y: 0, z: 0 };
-    const point = layout.positions.get(n.id) ?? { x: 0, y: 0 };
-    const depth = networkCenter(n.id, 35).z;
-    const offset = { x: point.x - center.x, y: -point.y - center.y, z: depth };
+    const offset = offsets.get(n.id) ?? { x: 0, y: 0, z: 0 };
     const node = { ...n, center, x: center.x + offset.x, y: center.y + offset.y, z: center.z + offset.z,
       fx: center.x + offset.x, fy: center.y + offset.y, fz: center.z + offset.z,
       color: n.kind === 'indicator' ? TYPE_COLORS[n.type ?? 'other'] : colorBy === 'network'

@@ -54,3 +54,27 @@ describe('данные 3D-графа', () => {
     expect(escapeGraphLabel("&<>'\"щёә")).toBe('&amp;&lt;&gt;&#39;&quot;щёә');
   });
 });
+
+describe('сферическая раскладка 3D', () => {
+  it('распределяет сети равномерно по объёму, а не рядами или в одной плоскости', () => {
+    const sample: GraphData = { nodes: [], edges: [] };
+    for (let i = 0; i < 64; i++) {
+      sample.nodes.push({ id: `i:${i}`, kind: 'incident', ref: i, network: i, label: `Сеть ${i}` });
+    }
+    const nodes = graph3dData(sample).nodes;
+    const radius = Math.hypot(...Object.values(nodes[0].center));
+    for (const n of nodes) expect(Math.hypot(...Object.values(n.center))).toBeCloseTo(radius, 8);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      expect(Math.max(...nodes.map((n) => n.center[axis]))).toBeGreaterThan(radius * 0.9);
+      expect(Math.min(...nodes.map((n) => n.center[axis]))).toBeLessThan(-radius * 0.9);
+      expect(Math.abs(nodes.reduce((sum,n) => sum + n.center[axis], 0) / nodes.length)).toBeLessThan(radius * 0.03);
+    }
+  });
+  it('одна большая сеть тоже имеет глубину, а фиксированные координаты не дают ей схлопнуться', () => {
+    const sample: GraphData = { nodes: [], edges: [] };
+    for (let i = 0; i < 50; i++) sample.nodes.push({ id: `i:${i}`, kind: 'incident', network: 1, label: 'Инцидент' });
+    const nodes = graph3dData(sample).nodes;
+    for (const axis of ['x', 'y', 'z'] as const) expect(Math.max(...nodes.map((n) => n[axis])) - Math.min(...nodes.map((n) => n[axis]))).toBeGreaterThan(80);
+    for (const n of nodes) expect([n.fx, n.fy, n.fz]).toEqual([n.x, n.y, n.z]);
+  });
+});
