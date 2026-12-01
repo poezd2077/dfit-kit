@@ -321,7 +321,12 @@ pub(crate) async fn login(State(st): State<AppState>, parts: Parts, ApiJson(c): 
             return Err(ApiError::new(StatusCode::UNAUTHORIZED, "totp_invalid", "Неверный код из приложения"));
         };
         // Один код — один вход: повторно тот же код не примем.
-        sqlx::query("UPDATE users SET totp_last_step = $1 WHERE id = $2").bind(step).bind(id).execute(&mut *db).await?;
+        let consumed = sqlx::query("UPDATE users SET totp_last_step = $1 WHERE id = $2 AND totp_enabled AND totp_secret = $3 AND totp_last_step < $1")
+            .bind(step).bind(id).bind(&totp_secret).execute(&mut *db).await?.rows_affected();
+        if consumed != 1 {
+            fail(&st);
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "totp_invalid", "Неверный код из приложения"));
+        }
     }
     st.clear_failed_logins(&login_key);
 

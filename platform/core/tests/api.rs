@@ -1694,3 +1694,24 @@ async fn incident_pdf_includes_saved_osint_sources_dates_and_authors() {
     }
     assert_eq!(call_raw(&app, "GET", &path, &user, "text/plain", String::new()).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn totp_code_is_consumed_once_even_with_parallel_logins() {
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    signup(&app, "parallel").await;
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    sqlx::query("UPDATE users SET totp_enabled = true, totp_secret = $1, totp_last_step = 0 WHERE username = 'parallel'")
+        .bind(secret).execute(st.db()).await.unwrap();
+    let code = tip_core::totp_code(secret, tip_core::totp_step_now()).unwrap();
+    let mut jobs = Vec::new();
+    for _ in 0..4 {
+        let app = app.clone(); let code = code.clone();
+        jobs.push(tokio::spawn(async move {
+            call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"parallel", "password":"test-password-1", "code":code}))).await.0
+        }));
+    }
+    let mut accepted = 0;
+    for job in jobs { if job.await.unwrap() == StatusCode::OK { accepted += 1; } }
+    assert_eq!(accepted, 1, "код нельзя одновременно использовать в нескольких входах");
+}
