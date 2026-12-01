@@ -96,6 +96,9 @@
   (`dcp` в `run.sh`); обычный `docker compose up db` пересоздал бы базу с открытым портом.
 - Фронтенд использует hash-маршруты: `http://127.0.0.1:8080/#/indicator/phone/%2B7…`.
 
+## Открытые задачи
+Список задач по коду с критериями готовности — [docs/CODEX_TASKS.md](docs/CODEX_TASKS.md).
+
 ## Git
 - Основная копия — эта папка; на GitHub платформа лежит в `poezd2077/dfit-kit`, папка `platform/`
   (коммиты переносятся туда через `git format-patch` / `git am --directory=platform`).
