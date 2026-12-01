@@ -142,6 +142,26 @@ function Sessions() {
   );
 }
 
+function TelegramProfile() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [code, setCode] = useState('');
+  const { data } = useQuery({ queryKey: ['telegram-profile'], queryFn: () => get<{ configured: boolean; linked: boolean }>('/me/telegram'), refetchInterval: 5000 });
+  const link = async () => {
+    try { setCode((await post<{ code: string }>('/me/telegram')).code); } catch (e) { toast.error(e); }
+  };
+  const unlink = async () => {
+    try { await del('/me/telegram'); setCode(''); await qc.invalidateQueries({ queryKey: ['telegram-profile'] }); } catch (e) { toast.error(e); }
+  };
+  if (!data?.configured) return null;
+  return <Panel title={t('tg.title')} flush={false}>
+    <p>{t(data.linked ? 'tg.linked' : 'tg.hint')}</p>
+    {data.linked ? <button className="ghost" onClick={() => void unlink()}>{t('tg.unlink')}</button>
+      : <><button onClick={() => void link()}>{t('tg.link')}</button>{code && <p><code>{code}</code><br />{t('tg.expires')}</p>}</>}
+  </Panel>;
+}
+
 export function ProfilePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -155,6 +175,7 @@ export function ProfilePage() {
         <TwoFactor />
       </div>
       <div style={{ marginTop: 16 }}><Sessions /></div>
+      {!user.must_enroll_2fa && <div style={{ marginTop: 16 }}><TelegramProfile /></div>}
     </div>
   );
 }

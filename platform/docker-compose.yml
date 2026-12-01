@@ -35,6 +35,8 @@ services:
       TIP_DATABASE_URL: postgres://tip:${TIP_DB_PASSWORD}@db:5432/tip
       TIP_ADDR: 0.0.0.0:8080
       TIP_WEB: /app/web
+      TIP_TELEGRAM_BOT_TOKEN: ${TIP_TELEGRAM_BOT_TOKEN:-}
+      TIP_PUBLIC_URL: ${TIP_PUBLIC_URL:-http://127.0.0.1:8080}
       TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
       TIP_ADMIN_EMAIL: ${TIP_ADMIN_EMAIL:-}
     ports:

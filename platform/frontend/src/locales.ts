@@ -1,5 +1,6 @@
 // Тексты интерфейса на трёх языках. Ключи во всех языках одинаковые — это проверяет тест.
 export const ru = {
+  tg: { title: 'Telegram', linked: 'Telegram привязан', hint: 'Получите код и отправьте его боту в личном чате.', unlink: 'Отвязать', link: 'Получить код', expires: 'Код действует 10 минут. Новый код отменяет предыдущий.', ready: 'Бот настроен', configure: 'Задайте TIP_TELEGRAM_BOT_TOKEN и TIP_PUBLIC_URL в .env и перезапустите ядро.', enabled: 'Отправлять уведомления' },
   brand: { sub: 'Threat Intelligence Platform' },
   nav: { dashboard: 'Панель', incidents: 'Инциденты', requests: 'Заявки', graph: 'Граф', networks: 'Сети', services: 'Сервисы', users: 'Пользователи', audit: 'Журнал', findings: 'Находки' },
   role: { admin: 'администратор', investigator: 'следователь', user: 'пользователь' },
@@ -194,6 +195,7 @@ export const ru = {
 export type Dict = typeof ru;
 
 export const en: Dict = {
+  tg: { title: 'Telegram', linked: 'Telegram linked', hint: 'Get a code and send it to the bot in a private chat.', unlink: 'Unlink', link: 'Get code', expires: 'Valid for 10 minutes. A new code replaces the previous one.', ready: 'Bot configured', configure: 'Set TIP_TELEGRAM_BOT_TOKEN and TIP_PUBLIC_URL in .env and restart the core.', enabled: 'Send notifications' },
   brand: { sub: 'Threat Intelligence Platform' },
   nav: { dashboard: 'Dashboard', incidents: 'Incidents', requests: 'Requests', graph: 'Graph', networks: 'Networks', services: 'Services', users: 'Users', audit: 'Audit log', findings: 'Findings' },
   role: { admin: 'administrator', investigator: 'investigator', user: 'user' },
@@ -386,6 +388,7 @@ export const en: Dict = {
 };
 
 export const kk: Dict = {
+  tg: { title: 'Telegram', linked: 'Telegram байланыстырылды', hint: 'Кодты алып, ботқа жеке чатта жіберіңіз.', unlink: 'Ажырату', link: 'Код алу', expires: 'Код 10 минут жарамды. Жаңа код алдыңғысын жояды.', ready: 'Бот бапталған', configure: '.env файлында TIP_TELEGRAM_BOT_TOKEN және TIP_PUBLIC_URL орнатып, ядроны қайта іске қосыңыз.', enabled: 'Хабарламаларды жіберу' },
   brand: { sub: 'Threat Intelligence Platform' },
   nav: { dashboard: 'Панель', incidents: 'Оқиғалар', requests: 'Өтінімдер', graph: 'Граф', networks: 'Желілер', services: 'Сервистер', users: 'Пайдаланушылар', audit: 'Журнал', findings: 'Табылғандар' },
   role: { admin: 'әкімші', investigator: 'тергеуші', user: 'пайдаланушы' },

@@ -47,6 +47,7 @@ export function ServicesPage() {
           ) : <Empty>{t('svcs.empty')}</Empty>}
         </Panel>
         <p className="note">{t('svcs.note')}</p>
+        <TelegramSettingsPanel />
         <OsintSettingsPanel />
         <CollectorPanel />
         <Panel title={t('svcs.manual')} flush={false}>
@@ -230,4 +231,18 @@ export function AuditPage() {
       </Panel>
     </div>
   );
+}
+
+function TelegramSettingsPanel() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ['telegram-settings'], queryFn: () => get<{ configured: boolean; enabled: boolean }>('/settings/telegram') });
+  const save = async (enabled: boolean) => {
+    try { await patch('/settings/telegram', { enabled }); await qc.invalidateQueries({ queryKey: ['telegram-settings'] }); } catch (e) { toast.error(e); }
+  };
+  return <Panel title={t('tg.title')} flush={false}>
+    <p>{t(data?.configured ? 'tg.ready' : 'tg.configure')}</p>
+    <label className="check"><input type="checkbox" disabled={!data?.configured} checked={data?.enabled ?? false} onChange={(e) => void save(e.target.checked)} /> {t('tg.enabled')}</label>
+  </Panel>;
 }
