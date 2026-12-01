@@ -40,7 +40,7 @@ fn fonts() -> Result<FontFamily<FontData>, genpdf::error::Error> {
 /// Длинные значения без пробелов (ссылки, хеши) сами не переносятся:
 /// вставляем пробел каждые `n` символов, чтобы они не вылезали из ячейки.
 fn breakable(text: &str, n: usize) -> String {
-    text.split(' ')
+    text.split_whitespace()
         .map(|word| {
             let chars: Vec<char> = word.chars().collect();
             chars.chunks(n).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
@@ -56,6 +56,8 @@ pub fn render(report: &Report) -> Result<Vec<u8>, genpdf::error::Error> {
     doc.set_line_spacing(1.25);
     let mut decorator = SimplePageDecorator::new();
     decorator.set_margins(Margins::trbl(16, 14, 16, 14));
+    decorator.set_header(|_| Paragraph::new("Совпадение не доказывает принадлежность")
+        .styled(Style::new().with_font_size(8).with_color(Color::Greyscale(110))));
     doc.set_page_decorator(decorator);
 
     let dim = Style::new().with_color(Color::Greyscale(110));

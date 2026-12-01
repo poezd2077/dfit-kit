@@ -3,6 +3,7 @@
 //! База PostgreSQL принадлежит только ядру.
 
 pub mod report;
+mod report_data;
 mod telegram;
 pub use telegram::{telegram_loop, telegram_tick};
 use telegram::*;
@@ -2103,6 +2104,7 @@ async fn incident_report(State(st): State<AppState>, user: AuthUser, Path(id): P
                 widths: vec![5, 3, 8],
                 rows: matches,
             },
+            report_data::osint_section(&st.db, id).await?,
             report::Section { title: "Лента событий".into(), note: String::new(), widths: vec![4, 3, 8], rows: timeline },
         ],
         footer: REPORT_NOTE.into(),
@@ -3141,14 +3143,15 @@ async fn osint_settings(db: &PgPool) -> Result<OsintSettings, ApiError> {
     })
 }
 
-async fn store_offline(db: &PgPool, kind: &str, value: &str, result: &Value) -> Result<(), ApiError> {
+async fn store_offline(db: &PgPool, kind: &str, value: &str, result: &Value, by: Option<i64>) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO indicator_osint (type, value, offline, offline_at) VALUES ($3, $1, $2, now())
-         ON CONFLICT (type, value) DO UPDATE SET offline = excluded.offline, offline_at = now()",
+        "INSERT INTO indicator_osint (type, value, offline, offline_at, offline_by) VALUES ($3, $1, $2, now(), $4)
+         ON CONFLICT (type, value) DO UPDATE SET offline = excluded.offline, offline_at = now(), offline_by = $4",
     )
     .bind(value)
     .bind(result.to_string())
     .bind(kind)
+    .bind(by)
     .execute(db)
     .await?;
     Ok(())
@@ -3218,7 +3221,7 @@ pub async fn osint_tick(st: &AppState) -> Result<(usize, usize), ApiError> {
                                                        "ran": [], "skipped": [], "hidden_ephemeral": 0 }),
             None => break, // сервис не отвечает — попробуем в следующий раз
         };
-        store_offline(&st.db, &kind, &phone, &v).await?;
+        store_offline(&st.db, &kind, &phone, &v, None).await?;
         offline += 1;
     }
 
@@ -3380,7 +3383,7 @@ async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): Api
     if OSINT_ANALYZE_TYPES.contains(&kind.as_str()) {
         let body = json!({ "type": kind, "value": phone });
         let v = call_service_within(&st, "osint-service", "/indicator/analyze", &body, Duration::from_secs(20)).await.ok_or_else(unavailable)?;
-        store_offline(&st.db, &kind, &phone, &osint_result(&v)).await?;
+        store_offline(&st.db, &kind, &phone, &osint_result(&v), Some(user.id)).await?;
     } else if service_url(&st, "osint-service").await.is_none() {
         return Err(unavailable());
     }

@@ -1735,3 +1735,35 @@ async fn telegram_links_events_and_failures_are_isolated() {
     assert_eq!(call(&app, "GET", "/api/v1/me/telegram", Some(&admin), None).await.1["linked"], false, "срок кода истёк");
     server.abort();
 }
+
+#[tokio::test]
+async fn incident_pdf_includes_saved_osint_sources_dates_and_authors() {
+    use std::io::Write;
+    let st = state().await;
+    let app = tip_core::build_app(st.clone(), "frontend/dist");
+    let admin = signup(&app, "investigator").await;
+    let user = signup(&app, "citizen").await;
+    let (_, inc) = call(&app, "POST", "/api/v1/incidents", Some(&admin), Some(json!({"title": "Отчёт OSINT", "indicators": [
+        {"type": "phone", "value": "+77771234567"}, {"type": "username", "value": "sampleuser"}, {"type": "domain", "value": "example.kz"}]}))).await;
+    let id = inc["incident_id"].as_i64().unwrap();
+    let url = format!("https://source.example/{}", "long-path".repeat(16));
+    sqlx::query("INSERT INTO indicator_osint(type, value, mentions, mentions_at, mentions_by) SELECT 'phone', '+77771234567', $1, '2026-11-20 11:12:13+00', id FROM users WHERE username = 'investigator'")
+        .bind(json!({"findings": [{"attribute": "mention.phone", "source": "TestSource", "url": url, "value": "Найдено упоминание"}]}).to_string()).execute(st.db()).await.unwrap();
+    sqlx::query("INSERT INTO username_osint(username, result, checked_at) VALUES ('sampleuser', '{\"profiles\":[{\"site\":\"ProfileSource\",\"url\":\"https://profile.example/sampleuser\"}]}', '2026-11-21 10:00:00+00')").execute(st.db()).await.unwrap();
+    sqlx::query("INSERT INTO indicator_osint(type, value, mentions, mentions_at) VALUES ('domain', 'example.kz', '{\"findings\":[{\"attribute\":\"archive.url\",\"source\":\"archive.urx\",\"url\":\"https://archive.example/site\",\"value\":\"История сайта\"}]}', now())").execute(st.db()).await.unwrap();
+    sqlx::query("INSERT INTO findings(source, type, value, source_url) VALUES ('feed:test', 'domain', 'example.kz', 'https://collector.example/item')").execute(st.db()).await.unwrap();
+    let path = format!("/api/v1/incidents/{id}/report.pdf");
+    let (status, _, pdf) = call_raw(&app, "GET", &path, &admin, "text/plain", String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut child = std::process::Command::new("pdftotext").args(["-raw", "-", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("для проверки PDF нужен poppler-utils");
+    child.stdin.take().unwrap().write_all(&pdf).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    for expected in [&url, "2026-11-20", "investigator", "ProfileSource", "archive.urx", "https://collector.example/item", "Совпадение не доказывает принадлежность"] {
+        let expected: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(&expected), "в PDF нет {expected}");
+    }
+    assert_eq!(call_raw(&app, "GET", &path, &user, "text/plain", String::new()).await.0, StatusCode::FORBIDDEN);
+}
