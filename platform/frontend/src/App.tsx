@@ -7,16 +7,18 @@ import { NotificationBell } from './Notifications';
 import { SearchBox } from './SearchBox';
 import { ErrorBoundary, Loading } from './ui';
 import { isAdmin, isStaff } from './util';
-import { LoginPage } from './pages/Login';
-import { DashboardPage } from './pages/Dashboard';
-import { IncidentsPage } from './pages/Incidents';
-import { IncidentPage } from './pages/Incident';
-import { IndicatorPage } from './pages/Indicator';
-import { RequestsPage } from './pages/Requests';
-import { FindingsPage } from './pages/Findings';
-import { ServicesPage, UsersPage, AuditPage } from './pages/Admin';
-import { NetworksPage } from './pages/Networks';
-import { ProfilePage } from './pages/Profile';
+const LoginPage = lazy(() => import('./pages/Login').then((m) => ({ default: m.LoginPage })));
+const DashboardPage = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.DashboardPage })));
+const IncidentsPage = lazy(() => import('./pages/Incidents').then((m) => ({ default: m.IncidentsPage })));
+const IncidentPage = lazy(() => import('./pages/Incident').then((m) => ({ default: m.IncidentPage })));
+const IndicatorPage = lazy(() => import('./pages/Indicator').then((m) => ({ default: m.IndicatorPage })));
+const RequestsPage = lazy(() => import('./pages/Requests').then((m) => ({ default: m.RequestsPage })));
+const FindingsPage = lazy(() => import('./pages/Findings').then((m) => ({ default: m.FindingsPage })));
+const ServicesPage = lazy(() => import('./pages/Admin').then((m) => ({ default: m.ServicesPage })));
+const UsersPage = lazy(() => import('./pages/Admin').then((m) => ({ default: m.UsersPage })));
+const AuditPage = lazy(() => import('./pages/Admin').then((m) => ({ default: m.AuditPage })));
+const NetworksPage = lazy(() => import('./pages/Networks').then((m) => ({ default: m.NetworksPage })));
+const ProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
 
 // Граф на весь экран тянет Sigma.js — грузим его только когда он нужен.
 const GraphPage = lazy(() => import('./pages/Graph'));
@@ -60,7 +62,7 @@ function Header() {
   );
 }
 
-export function App() {
+function AppContent() {
   const { user, ready } = useAuth();
   const { pathname } = useLocation();
   if (!ready) return <main><Loading /></main>;
@@ -115,4 +117,8 @@ export function App() {
       </main>
     </>
   );
+}
+
+export function App() {
+  return <Suspense fallback={<main><Loading /></main>}><AppContent /></Suspense>;
 }
