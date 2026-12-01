@@ -3,6 +3,7 @@
 //! База PostgreSQL принадлежит только ядру.
 
 pub mod report;
+pub mod monitoring;
 mod report_data;
 mod db;
 use db::*;

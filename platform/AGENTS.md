@@ -41,6 +41,7 @@
   Логика разнесена по модулям: `auth.rs` (сессии, пароли, TOTP), `indicators.rs` (`normalize`, `mask`),
   `incidents.rs`, `requests.rs`, `services.rs` (реестр и вызовы), `osint.rs`, `findings.rs`, `networks.rs`,
   `admin.rs`, `dashboard.rs`, `analyzer.rs`, `notifications.rs`, `csv.rs`, `db.rs` (миграции и хранение).
+  `monitoring.rs` проверяет HTTP-состояние без подключения к базе.
   `reports.rs` собирает отчёты, `report_data.rs` читает сохранённые результаты OSINT, `report.rs` рисует PDF.
 - `core/src/main.rs` — переменные окружения, команды `migrate`, `set-password`, `create-admin`.
 - `core/tests/api.rs` — интеграционные тесты; поддельные сервисы — `fake_*_service`.
@@ -56,12 +57,15 @@
 ```bash
 ./run.sh              # база в Docker, ядро и сервисы, http://127.0.0.1:8080
 ./run.sh demo         # отдельная база tip_demo с тестовыми данными
-./run.sh test         # ВСЕ тесты: Rust (ядро и сервисы), Python (analyzer, osint, collector), фронтенд
+./run.sh check        # состояние сервисов, возраст резервной копии и свободное место
+./run.sh e2e          # отдельные браузерные проверки входа (см. docs/TESTING.md)
+./run.sh test         # Основные тесты: Rust (ядро и сервисы), Python (analyzer, osint, collector), фронтенд
 ./run.sh prod         # всё в контейнерах за Caddy с HTTPS (нужен TIP_DOMAIN в .env)
 ./run.sh create-admin <логин> <почта>   # администратор — только так
 ./run.sh backup | restore <файл> | backup-key | update | version | set-repo <адрес>
 ```
 Перед тем как считать работу сделанной: `./run.sh test` зелёный, фронтенд собирается (`cd frontend && npm run build`).
+Для проверки содержимого PDF нужен `pdftotext` (`poppler-utils`). Браузерные проверки описаны в `docs/TESTING.md`.
 Тесты не должны ходить в интернет: внешнее — через поддельные локальные серверы, как в существующих тестах.
 
 ## Правила изменений

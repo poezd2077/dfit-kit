@@ -4,6 +4,7 @@
 #   ./run.sh demo [N]      — отдельная база tip_demo с тестовыми данными (N инцидентов, по умолчанию 1200)
 #   ./run.sh demo-reset    — удалить демо-базу, чтобы сгенерировать её заново
 #   ./run.sh core          — только ядро, без сервисов
+#   ./run.sh check         — состояние ядра, сервисов, копий и диска (для cron)
 #   ./run.sh e2e           — браузерные проверки входа на отдельной базе tip_e2e
 #   ./run.sh test [...]    — все тесты (на отдельной базе tip_test)
 #   ./run.sh docker        — вся платформа в контейнерах (docker compose)
@@ -139,6 +140,15 @@ ensure_db() {  # создать базу, если её ещё нет
 }
 
 case "$mode" in
+  check)
+    failed=0
+    if ! python3 -B deploy/check_files.py; then failed=1; fi
+    if [ -n "$TIP_DOMAIN" ]; then
+      if ! dcp exec -T -e TIP_CHECK_DOCKER=1 core tip-core check; then failed=1; fi
+    else
+      if ! cargo run --quiet --offline -p tip-core -- check; then failed=1; fi
+    fi
+    exit "$failed" ;;
   stop) dc --profile searxng --profile certstream stop; exit 0 ;;
   create-admin|set-password)
     # В боевом режиме база закрыта снаружи — команда выполняется внутри контейнера ядра.
@@ -273,6 +283,7 @@ case "$mode" in
     shift
     psql_db tip -c "DROP DATABASE IF EXISTS tip_test" -c "CREATE DATABASE tip_test"
     TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
+    (cd deploy && python3 -B -m unittest -q test_check_files)
     (cd services/analyzer && python3 -B -m unittest -q test_analysis)
     osint_env && (cd services/osint && .venv/bin/python -B -m unittest -q test_service test_osint_modules)
     (cd services/collector && python3 -B -m unittest -q test_collector)

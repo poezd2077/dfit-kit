@@ -19,6 +19,18 @@ fn safe_url(url: &str) -> String {
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("check") {
+        let docker = env::var("TIP_CHECK_DOCKER").as_deref() == Ok("1");
+        let targets: Vec<(String, String)> = [("core", 8080), ("hash", 8101), ("search", 8102), ("graph", 8103),
+            ("analyzer", 8104), ("osint", 8105), ("collector", 8106)].into_iter().map(|(name, port)| {
+            let host = if docker && name != "core" { name } else { "127.0.0.1" };
+            let url = env::var(format!("TIP_CHECK_{}_URL", name.to_uppercase())).unwrap_or_else(|_| format!("http://{host}:{port}"));
+            (name.to_string(), url)
+        }).collect();
+        let failures = tip_core::monitoring::check_health(&targets).await;
+        for failure in &failures { eprintln!("{failure}"); }
+        std::process::exit(i32::from(!failures.is_empty()));
+    }
     let url = database_url();
     let db = tip_core::connect(&url, None).await.unwrap_or_else(|e| {
         eprintln!("Не удалось подключиться к базе {}: {e}", safe_url(&url));
