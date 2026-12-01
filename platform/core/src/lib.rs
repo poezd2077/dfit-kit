@@ -4,9 +4,6 @@
 
 pub mod report;
 mod report_data;
-mod telegram;
-pub use telegram::{telegram_loop, telegram_tick};
-use telegram::*;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -94,7 +91,6 @@ pub struct AppState {
     require_2fa: bool,
     /// Через сколько дней удалять старые результаты OSINT и находки; 0 — не удалять.
     retention_days: i64,
-    telegram: Option<Arc<Telegram>>,
 }
 
 impl AppState {
@@ -116,7 +112,6 @@ impl AppState {
             cookie_secure: false,
             require_2fa: false,
             retention_days: 0,
-            telegram: None,
         }
     }
 
@@ -4228,8 +4223,6 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/auth/logout", post(logout))
         .route("/me", get(me))
         .route("/me/password", post(change_password))
-        .route("/me/telegram", get(telegram_profile).post(telegram_code).delete(telegram_unlink))
-        .route("/settings/telegram", get(telegram_settings).patch(update_telegram_settings))
         .route("/me/totp/setup", post(totp_setup))
         .route("/me/totp/enable", post(totp_enable))
         .route("/me/totp/disable", post(totp_disable))

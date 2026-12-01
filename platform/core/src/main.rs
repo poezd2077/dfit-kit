@@ -119,13 +119,7 @@ async fn main() {
         .with_signup_open(signup_open)
         .with_cookie_secure(cookie_secure)
         .with_require_2fa(require_2fa)
-        .with_retention_days(retention_days)
-        .with_telegram(
-            env::var("TIP_TELEGRAM_BOT_TOKEN").unwrap_or_default(),
-            env::var("TIP_TELEGRAM_API_URL").unwrap_or_else(|_| "https://api.telegram.org".into()),
-            env::var("TIP_PUBLIC_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
-        );
-    tokio::spawn(tip_core::telegram_loop(state.clone()));
+        .with_retention_days(retention_days);
     tokio::spawn(tip_core::health_loop(state.clone()));
     tokio::spawn(tip_core::osint_loop(state.clone()));
     tokio::spawn(tip_core::retention_loop(state.clone()));
