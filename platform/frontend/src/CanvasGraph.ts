@@ -188,7 +188,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
         ctx.globalAlpha = faded ? 0.22 : 1;
         if (n.kind === 'incident') {
           ctx.fillStyle = n.id === opts.focus ? '#ececec' : '#000';
-          ctx.strokeStyle = opts.incidentColor?.(n) ?? (n.status === 'closed' ? '#465969' : '#90a7b8');
+          ctx.strokeStyle = opts.incidentColor?.(n) ?? (n.status === 'closed' ? '#849ab2' : '#cee7fb');
           ctx.lineWidth = 1.5 / view.k;
           ctx.fillRect(n.x - r, n.y - r, r * 2, r * 2);
           ctx.strokeRect(n.x - r, n.y - r, r * 2, r * 2);
@@ -196,7 +196,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
           ctx.fillStyle = COLORS[n.type ?? 'other'] || COLORS.other;
           ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 6.2832); ctx.fill();
           if (shared(n)) {
-            ctx.strokeStyle = '#6ea8b0'; ctx.lineWidth = 1.5 / view.k;
+            ctx.strokeStyle = '#64cfde'; ctx.lineWidth = 1.5 / view.k;
             ctx.beginPath(); ctx.arc(n.x, n.y, r + 3 / view.k, 0, 6.2832); ctx.stroke();
           }
         }

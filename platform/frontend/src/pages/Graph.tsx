@@ -49,7 +49,7 @@ export default function GraphPage() {
   const set = (part: Partial<GraphFilter>, l = layout, c = colorBy) =>
     setParams(writeFilter({ ...filter, ...part }, l, c), { replace: true });
 
-  const key = params.toString();
+  const key = JSON.stringify([filter.network, filter.minSize, filter.types, filter.status, filter.hideOneOff]);
   const data = useMemo(() => (graph.data ? filterGraph(graph.data, filter) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [graph.data, key]);

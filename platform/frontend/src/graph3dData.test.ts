@@ -23,7 +23,7 @@ describe('данные 3D-графа', () => {
     expect(result.nodes[0].center).not.toEqual(result.nodes[1].center);
   });
   it('задаёт цвета типов, статусов и сетей', () => {
-    expect(graph3dData(data).nodes.map((n) => n.color)).toEqual(['#ececec', '#6a6a72', TYPE_COLORS.email]);
+    expect(graph3dData(data).nodes.map((n) => n.color)).toEqual(['#dceeff', '#8a9db3', TYPE_COLORS.email]);
     expect(graph3dData(data, 'network').nodes[0].color).toBe(networkColor(1));
     expect(graph3dData(data, 'network').nodes[1].color).toBe(networkColor(2));
   });

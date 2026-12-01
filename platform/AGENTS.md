@@ -24,7 +24,7 @@
 |---|---|---|---|---|
 | Ядро `tip-core` | Rust (axum 0.8, sqlx, tokio) | 8080 | `core/` | API `/api/v1`, вход, роли, инциденты, вызовы сервисов, фоновые задачи, раздаёт `frontend/dist` |
 | База | PostgreSQL 17 (Docker) | 5433 | `core/migrations/` | Только ядро имеет доступ |
-| Веб-клиент | TypeScript, React 19, Vite | — | `frontend/` | Sigma.js-граф, TanStack Query, i18next |
+| Веб-клиент | TypeScript, React 19, Vite | — | `frontend/` | Sigma.js (2D), Three.js (3D), TanStack Query, i18next |
 | Hash | Rust | 8101 | `services/hash/` | SHA-256 индикаторов (`sha256("тип:значение")`) |
 | Search | Rust | 8102 | `services/search/` | Связи: точные, похожие домены, общий сайт |
 | Graph | Rust | 8103 | `services/graph/` | Сети, ключевые узлы, мосты, пути |

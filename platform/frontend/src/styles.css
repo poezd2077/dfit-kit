@@ -385,3 +385,11 @@ button.small { padding: 2px 8px; font-size: 11px; }
   .graph-density { right: 14px; bottom: 14px; max-width: 230px; }
   .graph-key, .graph-mode .legend { bottom: 78px; max-width: none; }
 }
+.graph-tooltip { position: absolute; z-index: 8; max-width: 320px; padding: 9px 12px; border: 1px solid #456681; border-radius: 8px; background: #122334; color: #e4f3ff; font: 12px/1.5 var(--sans); overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 8px 24px #0006; }
+.graph-mode .graph-key, .graph-mode .legend { color: #9fb8cd; }
+.graph-key i { background: #dceeff; }
+.graph-key i.bridge { background: #ffbc66; }
+.graph-density small, .graph-mode .hint { color: #8ba6bd; }
+
+.graph-key { flex-wrap: wrap; max-width: calc(100% - 320px); row-gap: 8px; }
+@media (max-width: 900px) { .graph-key { max-width: calc(100% - 40px); } }

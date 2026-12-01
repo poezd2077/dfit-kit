@@ -159,22 +159,48 @@ test('большой граф: компактный обзор, раскрыти
   await page.screenshot({ path: test.info().outputPath('overview-3d.png') });
   // Видимый canvas недостаточен: проверяем, что узлы действительно занимают экран.
   const shot = await page.getByTestId('graph-3d').locator('canvas').screenshot();
-  const lit = await page.evaluate(async (base64) => {
+  const pixelStats = await page.evaluate(async (base64) => {
     const img = new Image(); img.src = 'data:image/png;base64,' + base64; await img.decode();
     const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
     const ctx = canvas.getContext('2d')!; ctx.drawImage(img, 0, 0);
     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let count = 0;
-    for (let i = 0; i < pixels.length; i += 4) if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) > 95 && pixels[i] + pixels[i + 1] + pixels[i + 2] > 190) count++;
-    return count;
+    let lit = 0, blue = 0, white = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+      if (Math.max(r, g, b) > 95 && r + g + b > 190) lit++;
+      if (b > 230 && r > 90 && r < 190 && g > 140 && g < 215) blue++;
+      if (r > 190 && g > 210 && b > 235) white++;
+    }
+    return { lit, blue, white };
   }, shot.toString('base64'));
-  expect(lit).toBeGreaterThan(300);
+  expect(pixelStats.lit).toBeGreaterThan(300);
+  expect(pixelStats.blue).toBeGreaterThan(20);
+  expect(pixelStats.white).toBeGreaterThan(20);
+  const scene = page.getByTestId('graph-3d').locator('.sigma');
+  await expect(scene).toHaveAttribute('data-draw-calls', '2');
+  await page.getByRole('button', { name: 'Все узлы', exact: true }).click();
+  await expect(page.locator('.graph-density')).toContainText('2448 из 2448');
+  await expect(scene).toHaveAttribute('data-draw-calls', '2');
+  await page.waitForTimeout(700);
+  const idleFrames = await scene.getAttribute('data-render-frames');
+  await page.waitForTimeout(200);
+  expect(await scene.getAttribute('data-render-frames')).toBe(idleFrames);
+  const area = (await page.getByTestId('graph-3d').locator('canvas').boundingBox())!;
+  await page.mouse.move(area.x + area.width * 0.7, area.y + area.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.7 + 65, area.y + area.height * 0.5 + 25, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await scene.getAttribute('data-render-frames'))).toBeGreaterThan(Number(idleFrames));
+  await expect(page).toHaveURL(/#\/graph/);
+  await page.getByRole('button', { name: 'Обзор', exact: true }).click();
   await page.getByRole('button', { name: 'Скрыть фильтры', exact: true }).click();
   await expect(page.locator('.graph-filters')).toBeHidden();
   await expect.poll(async () => (await page.locator('.graph-mode').boundingBox())!.width).toBeGreaterThan(viewport.width);
   await page.getByRole('button', { name: 'Фильтры', exact: true }).click();
   await expect(page.locator('.graph-filters')).toBeVisible();
+  await page.getByTestId('graph-3d').locator('canvas').evaluate((el) => el.setAttribute('data-preserved', 'yes'));
   await page.selectOption('#gf-color', 'network');
+  await expect(page.getByTestId('graph-3d').locator('canvas')).toHaveAttribute('data-preserved', 'yes');
   await expect(page.getByRole('button', { name: '3D', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('graph-3d').locator('canvas')).toBeVisible();
   expect(errors).toEqual([]);

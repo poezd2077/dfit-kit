@@ -68,7 +68,7 @@ export function graph3dData(data: GraphData, colorBy: 'status' | 'network' = 'st
     const node = { ...n, center, x: center.x + offset.x, y: center.y + offset.y, z: center.z + offset.z,
       fx: center.x + offset.x, fy: center.y + offset.y, fz: center.z + offset.z,
       color: n.kind === 'indicator' ? TYPE_COLORS[n.type ?? 'other'] : colorBy === 'network'
-        ? n.network != null ? networkColor(n.network) : '#55555c' : n.status === 'closed' ? '#6a6a72' : '#ececec',
+        ? n.network != null ? networkColor(n.network) : '#55555c' : n.status === 'closed' ? '#8a9db3' : '#dceeff',
       to: n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label),
       neighbors: new Set<string>(),
     };

@@ -1,6 +1,6 @@
 // Визуализатор на Sigma.js (WebGL): раскладка ForceAtlas2, подсветка соседей, клик открывает страницу.
 // Где WebGL нет или он не запустился, рисует запасной вариант на обычном canvas.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import Graph from 'graphology';
@@ -17,7 +17,7 @@ import { incidentPath, INDICATOR_TYPES, indicatorPath, networkColor, TYPE_COLORS
 
 const MONO = '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
 const FADED = '#16202b';
-const SHARED_RING = '#6ea8b0';
+const SHARED_RING = '#64cfde';
 
 interface Props {
   data: GraphData; size: 'full' | 'mid' | 'small'; focus?: string; tools?: boolean;
@@ -79,7 +79,7 @@ function build(data: GraphData, focus: string | undefined, colorBy: 'status' | '
       g.addNode(n.id, {
         ...base, size: total > 300 ? 2.5 : 3.5, label: '#' + n.ref, fullLabel: `#${n.ref} · ${short(n.label, 60)}`,
         color: n.id === focus ? '#d9edf9' : '#0c141e',
-        borderColor: colorBy === 'network' ? byNetwork(n) : closed ? '#465969' : '#90a7b8', to: incidentPath(n.ref ?? 0),
+        borderColor: colorBy === 'network' ? byNetwork(n) : closed ? '#849ab2' : '#cee7fb', to: incidentPath(n.ref ?? 0),
       });
     } else {
       const type = (n.type ?? 'other') as IndicatorType;
@@ -113,6 +113,8 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
   const labelRef = useRef(groupLabel);
   labelRef.current = groupLabel;
 
+  const separate = useMemo(() => layout === 'networks' ? separateLayout(data) : null, [data, layout]);
+  const fallbackLayout = useMemo(() => separate ?? (data.nodes.length > 400 ? separateLayout(data) : null), [separate, data]);
   useEffect(() => {
     const el = box.current;
     if (!el || data.nodes.length === 0) return;
@@ -121,12 +123,10 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       x: data.nodes.filter((x) => x.kind === 'indicator').length,
     });
     // Раскладку «по сетям» считаем один раз и отдаём обоим рисовальщикам.
-    const separate = layout === 'networks' ? separateLayout(data) : null;
     const label = (g: GroupBox) => labelRef.current?.(g) ?? (g.network != null ? '#' + g.network : '');
     const open = (n: GraphNode) =>
       go.current(n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label));
     const useCanvas = () => {
-      const fallbackLayout = separate ?? (data.nodes.length > 400 ? separateLayout(data) : null);
       const h = mountCanvasGraph(el, data, {
         onOpen: open, focus, label: ariaLabel,
         incidentColor: colorBy === 'network' ? byNetwork : undefined,
@@ -190,9 +190,9 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
             ],
           }),
         },
-        defaultEdgeColor: n > 400 ? '#243548' : '#34485e',
+        defaultEdgeColor: n > 400 ? '#36546d' : '#43627c',
         stagePadding: tools ? 65 : 30,
-        labelColor: { color: '#9a9aa2' },
+        labelColor: { color: '#bacddd' },
         labelFont: MONO,
         labelSize: 11,
         labelDensity: n > 400 ? 0.04 : 0.12,
@@ -276,7 +276,7 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, focus, colorBy, layout]);
+  }, [data, focus, colorBy, layout, separate, fallbackLayout]);
 
   if (data.nodes.length === 0) {
     return <div className={'viz ' + size}><div className="blank">{t('graph.empty')}</div></div>;
