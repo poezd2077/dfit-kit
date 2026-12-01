@@ -145,6 +145,9 @@ test('большой граф: компактный обзор, раскрыти
   await page.goto('/#/graph?min=1');
   await expect(page.locator('.graph-density')).toContainText('из 2448 узлов');
   await expect(page.locator('.graph-density')).toContainText('Представители сетей');
+  const panel = (await page.locator('.graph-filters').boundingBox())!;
+  const viewport = (await page.locator('.graph-mode').boundingBox())!;
+  expect(panel.x + panel.width).toBeLessThan(viewport.x);
   await expect(page.locator('.viz canvas').first()).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('overview-2d.png') });
   await page.getByRole('button', { name: 'Все узлы', exact: true }).click();
@@ -166,7 +169,12 @@ test('большой граф: компактный обзор, раскрыти
     return count;
   }, shot.toString('base64'));
   expect(lit).toBeGreaterThan(300);
-  await page.selectOption('#gf-color', 'status');
+  await page.getByRole('button', { name: 'Скрыть фильтры', exact: true }).click();
+  await expect(page.locator('.graph-filters')).toBeHidden();
+  await expect.poll(async () => (await page.locator('.graph-mode').boundingBox())!.width).toBeGreaterThan(viewport.width);
+  await page.getByRole('button', { name: 'Фильтры', exact: true }).click();
+  await expect(page.locator('.graph-filters')).toBeVisible();
+  await page.selectOption('#gf-color', 'network');
   await expect(page.getByRole('button', { name: '3D', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('graph-3d').locator('canvas')).toBeVisible();
   expect(errors).toEqual([]);

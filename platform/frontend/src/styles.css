@@ -314,14 +314,74 @@ button.small { padding: 2px 8px; font-size: 11px; }
 .graph-page .truncated { left: auto; right: 12px; top: 48px; }
 .graph-page .graph-filters { top: 72px; }
 
-/* Спокойный фон, тонкие границы сетей и компактные элементы управления. */
-.graph-mode .viz { background: radial-gradient(ellipse at 50% 45%, #111d2b 0%, #080d16 65%, #060a11 100%); }
-.viz .group-labels .group-region { position: absolute; left: 0; top: 0; border: 1px solid rgba(124, 162, 200, .16); border-radius: 50%; background: rgba(76, 113, 148, .025); }
-.viz .group-labels span { color: #94abc2; font-size: 10px; background: rgba(8, 13, 22, .8); padding: 3px 7px; border-radius: 6px; }
-.graph-mode-controls { padding: 4px; gap: 3px; border: 1px solid #263649; border-radius: 10px; background: rgba(9, 16, 26, .94); }
-.graph-mode-controls button { border-radius: 6px; padding: 5px 10px; background: transparent; border-color: transparent; }
-.graph-mode-controls button[aria-pressed="true"] { background: #1a2e44; border-color: #355877; color: #c4e1ff; }
-.graph-mode-controls .graph-detail { border-left: 1px solid #2c3c50; margin-left: 4px; }
-.graph-density { position: absolute; z-index: 4; left: 300px; right: 130px; bottom: 45px; color: #9dafc4; font: 11px var(--mono); text-align: center; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: rgba(8, 14, 23, .92); }
-.graph-mode .hint { color: #8193a8; }
-@media (max-width: 800px) { .graph-density { left: 12px; right: 12px; bottom: 60px; font-size: 10px; } }
+/* Рабочая область графа: минималистичная панель рядом с визуализацией. */
+.graph-workspace { height: calc(100dvh - 48px); padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 18px; background: #080d14; color: #d4e0ea; }
+.graph-workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex: none; }
+.graph-workspace-head h1 { font: 550 23px/1.25 var(--sans); letter-spacing: -.5px; color: #e4edf4; }
+.graph-workspace-head p { margin: 6px 0 0; font: 12px/1.5 var(--sans); color: #7d91a3; }
+.graph-filter-button { display: inline-flex; align-items: center; gap: 8px; flex: none; border: 1px solid #293847; border-radius: 9px; padding: 9px 13px; font: 12px var(--sans); text-transform: none; letter-spacing: 0; color: #b0c3d3; background: #111b26; }
+.graph-stage { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.graph-workspace.filters-open .graph-stage { grid-template-columns: 248px minmax(0, 1fr); }
+.graph-stage > .graph-mode { grid-row: 1; grid-column: 1; min-height: 0; height: 100%; }
+.graph-workspace.filters-open .graph-stage > .graph-mode { grid-column: 2; }
+.graph-workspace .viz.full { height: 100%; }
+.graph-mode .viz { border: 1px solid #22303e; border-radius: 14px; overflow: hidden; background: radial-gradient(ellipse at center, #111d29, #0b1119 75%); }
+.graph-mode .sigma { overflow: hidden; border-radius: inherit; }
+.graph-workspace .graph-filters { position: relative; grid-column: 1; grid-row: 1; inset: auto; width: auto; height: 100%; max-height: none; background: #101822; border: 1px solid #23313f; border-radius: 14px; z-index: 1; scrollbar-width: thin; scrollbar-color: #2a3d4d transparent; }
+.graph-workspace .graph-filters.closed { display: none; }
+.graph-filter-title { display: flex; align-items: center; justify-content: space-between; padding: 16px; border-bottom: 1px solid #22303e; font: 550 13px var(--sans); }
+.graph-filter-badge { padding: 3px 7px; border-radius: 5px; background: #1c2a37; color: #8ba7bc; font: 11px var(--mono); }
+.graph-workspace .graph-filters .body { padding: 14px 16px 18px; }
+.graph-workspace .graph-filters .shown { font: 11px/1.65 var(--sans); color: #7f96a9; padding-bottom: 6px; }
+.graph-workspace .graph-filters label, .graph-workspace .graph-filters legend { margin-top: 16px; font: 11px/1.5 var(--sans); letter-spacing: 0; text-transform: none; color: #9bb0c1; }
+.graph-workspace .graph-filters select { height: 36px; margin-top: 5px; border: 1px solid #293b4c; border-radius: 7px; padding: 5px 9px; background: #0c141e; color: #cbdbe7; font: 12px var(--sans); }
+.graph-workspace .graph-filters fieldset { margin-top: 8px; }
+.graph-workspace .graph-filters legend { padding: 0; margin-bottom: 10px; }
+.graph-type-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 4px; }
+.graph-workspace .graph-filters label.check { margin: 0; font-size: 11px; align-items: center; gap: 5px; }
+.graph-workspace .graph-filters input[type="checkbox"] { width: 12px; height: 12px; margin: 0; accent-color: #6c9cba; }
+.graph-workspace .graph-filters .swatch { width: 5px; height: 5px; }
+.graph-workspace .graph-filters fieldset ~ label.check { margin-top: 17px; line-height: 1.6; }
+.graph-workspace .graph-filters .actions button { width: 100%; border: 1px solid #2c3d4c; border-radius: 7px; color: #8da6ba; padding: 8px; font: 11px var(--sans); letter-spacing: 0; text-transform: none; }
+.graph-mode-controls { padding: 4px; gap: 2px; border: 1px solid #293c4d; border-radius: 9px; background: rgba(16, 27, 39, .96); top: 16px; left: 16px; }
+.graph-mode-controls button { border: 0; border-radius: 5px; padding: 6px 11px; font: 11px var(--sans); letter-spacing: 0; text-transform: none; background: transparent; color: #829aaf; }
+.graph-mode-controls button[aria-pressed="true"] { background: #263d50; color: #d7e8f4; }
+.graph-mode-controls .graph-detail { margin-left: 4px; border-left: 1px solid #2c4051; }
+.graph-mode .tools { top: 16px; right: 16px; }
+.graph-mode .tools button { padding: 10px 13px; border: 1px solid #293c4d; border-radius: 8px; font: 11px var(--sans); letter-spacing: 0; text-transform: none; color: #9ab2c6; background: #101b27; }
+.graph-mode .hint { top: auto; bottom: 40px; left: 20px; max-width: calc(100% - 320px); font: 10px/1.5 var(--sans); color: #60798f; }
+.graph-workspace .truncated { top: 64px; right: 20px; left: auto; font: 10px/1.5 var(--sans); color: #748a9c; }
+.graph-density { position: absolute; z-index: 4; left: auto; right: 18px; bottom: 18px; max-width: 280px; padding: 0; text-align: right; pointer-events: none; color: #a0b5c6; font: 11px/1.5 var(--sans); }
+.graph-density span { display: block; }
+.graph-density small { display: block; color: #647e93; font-size: 10px; margin-top: 4px; }
+.graph-key { position: absolute; left: 20px; bottom: 20px; display: flex; align-items: center; gap: 16px; font: 10px var(--sans); color: #728da3; pointer-events: none; }
+.graph-key span { display: flex; align-items: center; gap: 6px; }
+.graph-key i { width: 5px; height: 5px; background: #a4bdcf; border-radius: 50%; }
+.graph-key i.indicator { background: #8fb4ff; }
+.graph-key i.bridge { width: 15px; height: 1px; border-radius: 0; background: #bb9870; }
+.graph-mode .legend { left: 20px; bottom: 20px; padding: 0; background: transparent; font: 10px var(--sans); letter-spacing: 0; text-transform: none; max-width: calc(100% - 320px); gap: 10px; color: #728da3; }
+.graph-mode .legend i { width: 5px; height: 5px; }
+.viz .group-labels .group-region { position: absolute; left: 0; top: 0; border: 1px solid rgba(124, 162, 200, .1); border-radius: 50%; background: rgba(76, 113, 148, .015); }
+.viz .group-labels span { color: #6b879d; font: 10px var(--sans); background: rgba(11, 17, 25, .7); padding: 2px 5px; border-radius: 4px; }
+@media (max-width: 900px) {
+  .graph-workspace { padding: 14px; gap: 14px; height: calc(100dvh - 48px); }
+  .graph-workspace-head h1 { font-size: 20px; }
+  .graph-workspace-head p { max-width: 350px; font-size: 11px; }
+  .graph-workspace.filters-open .graph-stage { grid-template-columns: 220px minmax(0, 1fr); }
+  .graph-mode .hint, .graph-workspace .truncated { display: none; }
+  .graph-key { gap: 10px; font-size: 9px; bottom: 92px; }
+  .graph-mode .legend { bottom: 92px; max-width: none; }
+  .graph-density { max-width: 210px; font-size: 10px; }
+}
+@media (max-width: 650px) {
+  .graph-workspace { padding: 10px; height: calc(100dvh - 90px); }
+  .graph-workspace-head p { display: none; }
+  .graph-workspace-head h1 { font-size: 18px; }
+  .graph-filter-button { font-size: 11px; padding: 8px; }
+  .graph-workspace.filters-open .graph-stage { grid-template-columns: minmax(0, 1fr); }
+  .graph-workspace.filters-open .graph-stage > .graph-mode { grid-column: 1; }
+  .graph-workspace .graph-filters { position: absolute; top: 58px; left: 10px; width: 220px; height: calc(100% - 135px); z-index: 6; }
+  .graph-mode .tools button { padding: 10px; }
+  .graph-density { right: 14px; bottom: 14px; max-width: 230px; }
+  .graph-key, .graph-mode .legend { bottom: 78px; max-width: none; }
+}

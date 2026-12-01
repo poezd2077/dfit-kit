@@ -51,23 +51,24 @@ export default function Graph3D({ data, size, colorBy = 'status', onUnavailable 
       graph = new ForceGraph3D(el, { controlType: 'orbit', rendererConfig: { antialias: data.nodes.length < 900 } }) as unknown as ForceGraph3DInstance<Node3D, Link3D>;
       graph.renderer().setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       let hovered: Node3D | null = null;
+      const nodeColor = (n: Node3D) => colorBy === 'status' && n.kind === 'incident' ? n.status === 'closed' ? '#526474' : '#a4bdcf' : n.color;
       const active = (n: Node3D) => !hovered || hovered.id === n.id || hovered.neighbors.has(n.id);
       const linkActive = (l: Link3D) => !hovered || endpointId(l.source) === hovered.id || endpointId(l.target) === hovered.id;
       graph.width(el.clientWidth).height(el.clientHeight)
-        .backgroundColor('#080c14').showNavInfo(false)
+        .backgroundColor('#0b1119').showNavInfo(false)
         .nodeLabel((n) => escapeGraphLabel(n.kind === 'incident' ? `#${n.ref} · ${n.label}` : n.label))
-        .nodeColor((n) => active(n) ? n.color : '#25252b')
+        .nodeColor((n) => hovered?.id === n.id ? '#e3f2ff' : active(n) ? nodeColor(n) : '#263440')
         .nodeVal((n) => n.kind === 'incident' ? 3 : 1 + Math.min(7, n.degree ?? 1))
-        .nodeRelSize(8)
+        .nodeRelSize(4.3)
         .nodeResolution(data.nodes.length > 600 ? 5 : 10)
-        .nodeOpacity(0.95)
-        .linkColor((l) => !linkActive(l) ? '#101622' : l.bridge ? '#da8b79' : hovered ? '#c2d5eb' : '#46617e')
-        .linkOpacity(0.42).linkWidth((l) => hovered && linkActive(l) ? 1.6 : l.bridge ? 0.9 : 0.55).linkDirectionalParticles(0)
+        .nodeOpacity(0.92)
+        .linkColor((l) => !linkActive(l) ? '#14202b' : l.bridge ? '#bb9870' : hovered ? '#a3c5d9' : '#405b6e')
+        .linkOpacity(0.35).linkWidth(0).linkDirectionalParticles(0)
         .onNodeHover((node) => {
           hovered = node ?? null;
           el.style.cursor = node ? 'pointer' : '';
-          graph?.nodeColor((n) => active(n) ? n.color : '#25252b')
-            .linkColor((l) => !linkActive(l) ? '#101622' : l.bridge ? '#da8b79' : hovered ? '#c2d5eb' : '#46617e');
+          graph?.linkOpacity(node ? 0.75 : 0.35).nodeColor((n) => hovered?.id === n.id ? '#e3f2ff' : active(n) ? nodeColor(n) : '#263440')
+            .linkColor((l) => !linkActive(l) ? '#14202b' : l.bridge ? '#bb9870' : hovered ? '#a3c5d9' : '#405b6e');
         })
         .onNodeClick((node) => navigate(node.to))
         .cooldownTicks(2)
@@ -78,7 +79,7 @@ export default function Graph3D({ data, size, colorBy = 'status', onUnavailable 
       graph.d3Force('center', null);
       // Автоповорот не используется, включая prefers-reduced-motion.
       const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
-      fit.current = () => { graph?.zoomToFit(duration, 50); };
+      fit.current = () => { graph?.zoomToFit(duration, 30); };
       graph.cameraPosition({ x: 0, y: -350, z: 1200 });
       let fitted = false;
       graph.onEngineStop(() => { if (!fitted) { fitted = true; fit.current(); } });
@@ -101,6 +102,7 @@ export default function Graph3D({ data, size, colorBy = 'status', onUnavailable 
       x: data.nodes.filter((n) => n.kind === 'indicator').length,
     })} />
     <div className="hint">{t(data.nodes.length ? 'graph3d.hint' : 'graph.empty')}</div>
+    <div className="graph-key"><span><i />{t('graph.incident')}</span><span><i className="indicator" />{t('graphUi.indicator')}</span><span><i className="bridge" />{t('graphUi.bridge')}</span></div>
     <div className="tools"><button className="ghost" onClick={() => fit.current()}>{t('graph.fit')}</button></div>
   </div>;
 }

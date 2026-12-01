@@ -32,7 +32,7 @@ function writeFilter(f: GraphFilter, layout: string, color: string): URLSearchPa
   if (f.status !== 'all') p.set('status', f.status);
   if (f.hideOneOff) p.set('oneoff', '0');
   if (layout !== 'networks') p.set('layout', layout);
-  if (color !== 'network') p.set('color', color);
+  if (color !== 'status') p.set('color', color);
   return p;
 }
 
@@ -45,7 +45,7 @@ export default function GraphPage() {
 
   const filter = readFilter(params);
   const layout = params.get('layout') === 'force' ? 'force' : 'networks';
-  const colorBy = params.get('color') === 'status' ? 'status' : 'network';
+  const colorBy = params.get('color') === 'network' ? 'network' : 'status';
   const set = (part: Partial<GraphFilter>, l = layout, c = colorBy) =>
     setParams(writeFilter({ ...filter, ...part }, l, c), { replace: true });
 
@@ -65,74 +65,82 @@ export default function GraphPage() {
     set({ types: filter.types.includes(type) ? filter.types.filter((x) => x !== type) : [...filter.types, type] });
 
   return (
-    <div className="graph-page">
-      <GraphMode data={data} size="full" emptyMessage={t('gf.empty')} tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
-      {graph.data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
+    <div className={'graph-page graph-workspace' + (open ? ' filters-open' : '')}>
+      <div className="graph-workspace-head">
+        <div><h1>{t('graphUi.title')}</h1><p>{t('graphUi.subtitle')}</p></div>
+        <button className="ghost graph-filter-button" aria-expanded={open} aria-controls="graph-filter-panel" onClick={() => setOpen(!open)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/></svg>
+          {t(open ? 'graphUi.hideFilters' : 'gf.show')}
+        </button>
+      </div>
+      <div className="graph-stage">
+        <GraphMode data={data} size="full" emptyMessage={t('gf.empty')} tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
+        {graph.data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
 
-      <aside className={'graph-filters' + (open ? '' : ' closed')} aria-label={t('gf.filters')}>
-        <button className="ghost toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('gf.hide') : t('gf.show')}</button>
-        {open && (
-          <div className="body">
-            <div className="shown mono">{t('gf.shown', { i: incidents, x: data.nodes.length - incidents })}</div>
-            {layout === 'networks' && <div className="note" style={{ marginTop: 4 }}>{t('gf.bridgeHint')}</div>}
+        <aside id="graph-filter-panel" className={'graph-filters' + (open ? '' : ' closed')} aria-label={t('gf.filters')}>
+          <div className="graph-filter-title"><span>{t('gf.filters')}</span><span className="graph-filter-badge">{incidents}</span></div>
+          {open && (
+            <div className="body">
+              <div className="shown mono">{t('gf.shown', { i: incidents, x: data.nodes.length - incidents })}</div>
 
-            <label htmlFor="gf-layout">{t('gf.layout')}</label>
-            <select id="gf-layout" value={layout} onChange={(e) => set({}, e.target.value)}>
-              <option value="networks">{t('gf.byNetworks')}</option>
-              <option value="force">{t('gf.together')}</option>
-            </select>
+              <label htmlFor="gf-layout">{t('gf.layout')}</label>
+              <select id="gf-layout" value={layout} onChange={(e) => set({}, e.target.value)}>
+                <option value="networks">{t('gf.byNetworks')}</option>
+                <option value="force">{t('gf.together')}</option>
+              </select>
 
-            <label htmlFor="gf-net">{t('gf.network')}</label>
-            <select id="gf-net" value={filter.network ?? ''} onChange={(e) => set({ network: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">{t('gf.allNetworks')}</option>
-              {(networks.data?.networks ?? []).map((n) => (
-                <option key={n.id} value={n.id}>#{n.id} · {n.title.slice(0, 30)} · {n.incidents}</option>
-              ))}
-            </select>
-            {filter.network != null && (
-              <div className="net-link">
-                <span className="net-dot" style={{ background: networkColor(filter.network) }} />
-                <Link to={networkPath(filter.network)}>{t('gf.openNetwork')} →</Link>
-              </div>
-            )}
+              <label htmlFor="gf-net">{t('gf.network')}</label>
+              <select id="gf-net" value={filter.network ?? ''} onChange={(e) => set({ network: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">{t('gf.allNetworks')}</option>
+                {(networks.data?.networks ?? []).map((n) => (
+                  <option key={n.id} value={n.id}>#{n.id} · {n.title.slice(0, 30)} · {n.incidents}</option>
+                ))}
+              </select>
+              {filter.network != null && (
+                <div className="net-link">
+                  <span className="net-dot" style={{ background: networkColor(filter.network) }} />
+                  <Link to={networkPath(filter.network)}>{t('gf.openNetwork')} →</Link>
+                </div>
+              )}
 
-            <label htmlFor="gf-min">{t('gf.minSize')}</label>
-            <select id="gf-min" value={filter.minSize} disabled={filter.network != null} onChange={(e) => set({ minSize: Number(e.target.value) })}>
-              {SIZES.map((n) => <option key={n} value={n}>{n === 1 ? t('gf.sizeAll') : t('gf.sizeFrom', { n })}</option>)}
-            </select>
+              <label htmlFor="gf-min">{t('gf.minSize')}</label>
+              <select id="gf-min" value={filter.minSize} disabled={filter.network != null} onChange={(e) => set({ minSize: Number(e.target.value) })}>
+                {SIZES.map((n) => <option key={n} value={n}>{n === 1 ? t('gf.sizeAll') : t('gf.sizeFrom', { n })}</option>)}
+              </select>
 
-            <fieldset>
-              <legend>{t('gf.types')}</legend>
-              {INDICATOR_TYPES.map((type) => (
-                <label key={type} className="check">
-                  <input type="checkbox" checked={filter.types.includes(type)} onChange={() => toggleType(type)} />
-                  <i className="swatch" style={{ background: TYPE_COLORS[type] }} />{t('type.' + type)}
-                </label>
-              ))}
-            </fieldset>
+              <fieldset>
+                <legend>{t('gf.types')}</legend>
+                <div className="graph-type-grid">{INDICATOR_TYPES.map((type) => (
+                  <label key={type} className="check">
+                    <input type="checkbox" checked={filter.types.includes(type)} onChange={() => toggleType(type)} />
+                    <i className="swatch" style={{ background: TYPE_COLORS[type] }} />{t('type.' + type)}
+                  </label>
+                ))}</div>
+              </fieldset>
 
-            <label htmlFor="gf-status">{t('gf.status')}</label>
-            <select id="gf-status" value={filter.status} onChange={(e) => set({ status: e.target.value as 'all' | IncidentStatus })}>
-              <option value="all">{t('gf.anyStatus')}</option>
-              <option value="open">{t('status.open')}</option>
-              <option value="closed">{t('status.closed')}</option>
-            </select>
+              <label htmlFor="gf-status">{t('gf.status')}</label>
+              <select id="gf-status" value={filter.status} onChange={(e) => set({ status: e.target.value as 'all' | IncidentStatus })}>
+                <option value="all">{t('gf.anyStatus')}</option>
+                <option value="open">{t('status.open')}</option>
+                <option value="closed">{t('status.closed')}</option>
+              </select>
 
-            <label className="check">
-              <input type="checkbox" checked={filter.hideOneOff} onChange={(e) => set({ hideOneOff: e.target.checked })} />
-              {t('gf.hideOneOff')}
-            </label>
+              <label className="check">
+                <input type="checkbox" checked={filter.hideOneOff} onChange={(e) => set({ hideOneOff: e.target.checked })} />
+                {t('gf.hideOneOff')}
+              </label>
 
-            <label htmlFor="gf-color">{t('net.colorBy')}</label>
-            <select id="gf-color" value={colorBy} onChange={(e) => set({}, layout, e.target.value)}>
-              <option value="network">{t('net.byNetwork')}</option>
-              <option value="status">{t('net.byStatus')}</option>
-            </select>
+              <label htmlFor="gf-color">{t('net.colorBy')}</label>
+              <select id="gf-color" value={colorBy} onChange={(e) => set({}, layout, e.target.value)}>
+                <option value="network">{t('net.byNetwork')}</option>
+                <option value="status">{t('net.byStatus')}</option>
+              </select>
 
-            <div className="actions"><button className="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })}>{t('gf.reset')}</button></div>
-          </div>
-        )}
-      </aside>
+              <div className="actions"><button className="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })}>{t('gf.reset')}</button></div>
+            </div>
+          )}
+        </aside>
+      </div>
     </div>
   );
 }

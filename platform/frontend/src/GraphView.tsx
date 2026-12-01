@@ -17,7 +17,7 @@ import { incidentPath, INDICATOR_TYPES, indicatorPath, networkColor, TYPE_COLORS
 
 const MONO = '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
 const FADED = '#16202b';
-const SHARED_RING = '#ff5f57';
+const SHARED_RING = '#6ea8b0';
 
 interface Props {
   data: GraphData; size: 'full' | 'mid' | 'small'; focus?: string; tools?: boolean;
@@ -77,16 +77,16 @@ function build(data: GraphData, focus: string | undefined, colorBy: 'status' | '
     if (n.kind === 'incident') {
       const closed = n.status === 'closed';
       g.addNode(n.id, {
-        ...base, size: total > 600 ? 3 : 5, label: '#' + n.ref, fullLabel: `#${n.ref} · ${short(n.label, 60)}`,
-        color: n.id === focus ? '#ececec' : '#000000',
-        borderColor: colorBy === 'network' ? byNetwork(n) : closed ? '#6a6a72' : '#ececec', to: incidentPath(n.ref ?? 0),
+        ...base, size: total > 300 ? 2.5 : 3.5, label: '#' + n.ref, fullLabel: `#${n.ref} · ${short(n.label, 60)}`,
+        color: n.id === focus ? '#d9edf9' : '#0c141e',
+        borderColor: colorBy === 'network' ? byNetwork(n) : closed ? '#465969' : '#90a7b8', to: incidentPath(n.ref ?? 0),
       });
     } else {
       const type = (n.type ?? 'other') as IndicatorType;
       const degree = n.degree ?? 1;
       const color = TYPE_COLORS[type] ?? TYPE_COLORS.other;
       g.addNode(n.id, {
-        ...base, size: (total > 600 ? 2 : 3) + Math.min(7, degree * (total > 600 ? 0.6 : 1.2)),
+        ...base, size: (total > 300 ? 2 : 3) + Math.min(4, Math.sqrt(degree) * 0.65),
         label: short(n.label, 28), fullLabel: `${short(n.label, 70)} · ${degree}`,
         color, borderColor: degree > 1 ? SHARED_RING : color, to: indicatorPath(type, n.label),
         zIndex: n.id === focus ? 2 : degree > 1 ? 1 : 0,
@@ -191,6 +191,7 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
           }),
         },
         defaultEdgeColor: n > 400 ? '#243548' : '#34485e',
+        stagePadding: tools ? 65 : 30,
         labelColor: { color: '#9a9aa2' },
         labelFont: MONO,
         labelSize: 11,
@@ -291,7 +292,7 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       </div>
       <div className="legend">
         <span><i className="sq" />{t('graph.incident')}</span>
-        {INDICATOR_TYPES.map((k) => <span key={k}><i style={{ background: TYPE_COLORS[k] }} />{t('type.' + k).toLowerCase()}</span>)}
+        {INDICATOR_TYPES.filter((k) => data.nodes.some((n) => n.type === k)).map((k) => <span key={k}><i style={{ background: TYPE_COLORS[k] }} />{t('type.' + k).toLowerCase()}</span>)}
         <span><i style={{ background: 'transparent', border: `1px solid ${SHARED_RING}` }} />{t('graph.sharedNode')}</span>
       </div>
       {tools && (

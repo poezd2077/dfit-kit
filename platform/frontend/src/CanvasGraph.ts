@@ -94,7 +94,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     let hover: SimNode | null = null, drag: SimNode | null = null, pan: { x: number; y: number } | null = null, moved = false;
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const radius = (n: SimNode) => (n.kind === 'incident' ? 7 : 4 + Math.min(6, (n.degree || 1) * 1.5));
+    const radius = (n: SimNode) => (n.kind === 'incident' ? 4 : 3 + Math.min(4, Math.sqrt(n.degree || 1) * 0.65));
     const shared = (n: SimNode) => n.kind === 'indicator' && (n.degree || 1) > 1;
 
     // Отталкивание действует только ближе 300 px, поэтому узлы раскладываются
@@ -188,7 +188,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
         ctx.globalAlpha = faded ? 0.22 : 1;
         if (n.kind === 'incident') {
           ctx.fillStyle = n.id === opts.focus ? '#ececec' : '#000';
-          ctx.strokeStyle = opts.incidentColor?.(n) ?? (n.status === 'closed' ? '#6a6a72' : '#ececec');
+          ctx.strokeStyle = opts.incidentColor?.(n) ?? (n.status === 'closed' ? '#465969' : '#90a7b8');
           ctx.lineWidth = 1.5 / view.k;
           ctx.fillRect(n.x - r, n.y - r, r * 2, r * 2);
           ctx.strokeRect(n.x - r, n.y - r, r * 2, r * 2);
@@ -196,7 +196,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
           ctx.fillStyle = COLORS[n.type ?? 'other'] || COLORS.other;
           ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 6.2832); ctx.fill();
           if (shared(n)) {
-            ctx.strokeStyle = '#ff5f57'; ctx.lineWidth = 1.5 / view.k;
+            ctx.strokeStyle = '#6ea8b0'; ctx.lineWidth = 1.5 / view.k;
             ctx.beginPath(); ctx.arc(n.x, n.y, r + 3 / view.k, 0, 6.2832); ctx.stroke();
           }
         }

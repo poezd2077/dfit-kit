@@ -78,3 +78,17 @@ describe('сферическая раскладка 3D', () => {
     for (const n of nodes) expect([n.fx, n.fy, n.fz]).toEqual([n.x, n.y, n.z]);
   });
 });
+
+it('оставляет свободное пространство между узлами плотной сети', () => {
+  const sample: GraphData = { nodes: [{ id: 'hub', kind: 'indicator', type: 'domain', label: 'load.test' }], edges: [] };
+  for (let i = 0; i < 200; i++) {
+    sample.nodes.push({ id: `i:${i}`, kind: 'incident', network: 1, label: 'Инцидент' });
+    sample.edges.push({ source: `i:${i}`, target: 'hub' });
+  }
+  const nodes = graph3dData(sample).nodes;
+  let closest = Infinity;
+  for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+    closest = Math.min(closest, Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y, nodes[i].z - nodes[j].z));
+  }
+  expect(closest).toBeGreaterThan(40);
+});

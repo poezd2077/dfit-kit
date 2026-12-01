@@ -42,8 +42,8 @@ export function graph3dData(data: GraphData, colorBy: 'status' | 'network' = 'st
     members.get(key)!.push(n);
   }
   const keys = [...members.keys()].sort();
-  const radii = new Map(keys.map((key) => [key, 24 + 12 * Math.cbrt(members.get(key)!.length)]));
-  const radius = keys.length <= 1 ? 0 : Math.max(100, Math.max(...radii.values()) * Math.sqrt(keys.length) * 0.9);
+  const radii = new Map(keys.map((key) => [key, 60 + 16 * Math.sqrt(members.get(key)!.length)]));
+  const radius = keys.length <= 1 ? 0 : Math.max(100, Math.max(...radii.values()) * Math.sqrt(keys.length) * 1.15);
   const centers = new Map(keys.map((key, i) => [key, spherePoint(i, keys.length, radius)]));
   const offsets = new Map<string, Point3D>();
   for (const key of keys) {

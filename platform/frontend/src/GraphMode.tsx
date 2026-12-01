@@ -15,7 +15,7 @@ export default function GraphMode(props: ComponentProps<typeof GraphView> & { em
     try { return localStorage.getItem(STORAGE_KEY) === '3d' ? '3d' : '2d'; } catch { return '2d'; }
   });
   const [detail, setDetail] = useState(false);
-  const shown = useMemo(() => detail ? props.data : graphOverview(props.data, props.focus), [props.data, props.focus, detail]);
+  const shown = useMemo(() => detail ? props.data : graphOverview(props.data, props.focus, mode === '3d' ? 260 : 500), [props.data, props.focus, detail, mode]);
   const large = props.data.nodes.length > LARGE_GRAPH_NODES;
   const [unavailable, setUnavailable] = useState(false);
   const change = useCallback((next: Mode) => {
@@ -30,7 +30,7 @@ export default function GraphMode(props: ComponentProps<typeof GraphView> & { em
       {large && <button className="ghost graph-detail" aria-pressed={detail} onClick={() => setDetail(!detail)}>{t(detail ? 'graph3d.overview' : 'graph3d.detail')}</button>}
       {unavailable && <span role="status">{t('graph3d.unavailable')}</span>}
     </div>
-    {large && <div className="graph-density" role="status">{t('graph3d.shown', { n: shown.nodes.length, total: props.data.nodes.length })} · {t(detail ? 'graph3d.detailHint' : 'graph3d.overviewHint')}</div>}
+    {large && <div className="graph-density" role="status"><span>{t('graph3d.shown', { n: shown.nodes.length, total: props.data.nodes.length })}</span><small>{t(detail ? 'graph3d.detailHint' : 'graph3d.overviewHint')}</small></div>}
     {!props.data.nodes.length ? <div className={'viz ' + props.size}><div className="blank">{props.emptyMessage ?? t('graph.empty')}</div></div> : mode === '3d' ? <Suspense fallback={<div className={'viz ' + props.size}><Loading /></div>}>
       <Graph3D data={shown} size={props.size} colorBy={props.colorBy} onUnavailable={fallback} />
     </Suspense> : <GraphView {...props} data={shown} />}
