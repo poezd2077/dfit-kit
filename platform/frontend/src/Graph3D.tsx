@@ -48,41 +48,38 @@ export default function Graph3D({ data, size, colorBy = 'status', onUnavailable 
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       const converted = graph3dData(data, colorBy);
       // Конструктор библиотеки не обобщён; типы узлов задаём для возвращённого экземпляра.
-      graph = new ForceGraph3D(el, { controlType: 'orbit', rendererConfig: { antialias: false } }) as unknown as ForceGraph3DInstance<Node3D, Link3D>;
-      graph.renderer().setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      graph = new ForceGraph3D(el, { controlType: 'orbit', rendererConfig: { antialias: data.nodes.length < 900 } }) as unknown as ForceGraph3DInstance<Node3D, Link3D>;
+      graph.renderer().setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       let hovered: Node3D | null = null;
       const active = (n: Node3D) => !hovered || hovered.id === n.id || hovered.neighbors.has(n.id);
       const linkActive = (l: Link3D) => !hovered || endpointId(l.source) === hovered.id || endpointId(l.target) === hovered.id;
       graph.width(el.clientWidth).height(el.clientHeight)
-        .backgroundColor('#070708').showNavInfo(false)
+        .backgroundColor('#080c14').showNavInfo(false)
         .nodeLabel((n) => escapeGraphLabel(n.kind === 'incident' ? `#${n.ref} · ${n.label}` : n.label))
         .nodeColor((n) => active(n) ? n.color : '#25252b')
         .nodeVal((n) => n.kind === 'incident' ? 3 : 1 + Math.min(7, n.degree ?? 1))
-        .nodeResolution(8)
-        .linkColor((l) => !linkActive(l) ? '#151519' : l.bridge ? '#ff5f57' : hovered ? '#b0b0bb' : '#454550')
-        .linkOpacity(0.65).linkDirectionalParticles(0)
+        .nodeRelSize(8)
+        .nodeResolution(data.nodes.length > 600 ? 5 : 10)
+        .nodeOpacity(0.95)
+        .linkColor((l) => !linkActive(l) ? '#101622' : l.bridge ? '#da8b79' : hovered ? '#c2d5eb' : '#46617e')
+        .linkOpacity(0.42).linkWidth((l) => hovered && linkActive(l) ? 1.6 : l.bridge ? 0.9 : 0.55).linkDirectionalParticles(0)
         .onNodeHover((node) => {
           hovered = node ?? null;
           el.style.cursor = node ? 'pointer' : '';
           graph?.nodeColor((n) => active(n) ? n.color : '#25252b')
-            .linkColor((l) => !linkActive(l) ? '#151519' : l.bridge ? '#ff5f57' : hovered ? '#b0b0bb' : '#454550');
+            .linkColor((l) => !linkActive(l) ? '#101622' : l.bridge ? '#da8b79' : hovered ? '#c2d5eb' : '#46617e');
         })
         .onNodeClick((node) => navigate(node.to))
-        .cooldownTicks(160)
+        .cooldownTicks(2)
         .graphData(converted);
-      // Слабые мосты не стягивают сети в один клубок.
-      graph.d3Force('link')?.strength((link: Link3D) => link.bridge ? 0.003 : 0.15);
+      // Координаты фиксированы: вращение камеры не запускает тысячи расчётов физики.
+      graph.d3Force('link')?.strength(0);
+      graph.d3Force('charge', null);
       graph.d3Force('center', null);
-      graph.d3Force('network', (alpha: number) => {
-        for (const n of converted.nodes) {
-          n.vx = (n.vx ?? 0) + (n.center.x - n.x) * alpha * 0.12;
-          n.vy = (n.vy ?? 0) + (n.center.y - n.y) * alpha * 0.12;
-          n.vz = (n.vz ?? 0) + (n.center.z - n.z) * alpha * 0.12;
-        }
-      });
       // Автоповорот не используется, включая prefers-reduced-motion.
       const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
       fit.current = () => { graph?.zoomToFit(duration, 50); };
+      graph.cameraPosition({ x: 0, y: -350, z: 1200 });
       let fitted = false;
       graph.onEngineStop(() => { if (!fitted) { fitted = true; fit.current(); } });
       observer = new ResizeObserver(() => graph?.width(el.clientWidth).height(el.clientHeight));

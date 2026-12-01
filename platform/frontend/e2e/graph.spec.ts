@@ -128,3 +128,46 @@ test('останавливает кадры в скрытой вкладке и 
   });
   await expect.poll(frames).toBeGreaterThan(paused);
 });
+
+test('большой граф: компактный обзор, раскрытие всех узлов и стабильный 3D', async ({ page }) => {
+  const nodes: { id: string; kind: string; label: string; ref?: number; network?: number; status?: string; type?: string; degree?: number }[] = [];
+  const edges: { source: string; target: string }[] = [];
+  for (let i = 0; i < 1200; i++) {
+    const network = Math.floor(i / 25);
+    nodes.push({ id: `i:${i}`, kind: 'incident', ref: i, label: `Тест ${i}`, network, status: 'open' },
+      { id: `own:${i}`, kind: 'indicator', type: 'url', label: `https://sample.test/${i}`, degree: 1 });
+    edges.push({ source: `i:${i}`, target: `shared:${network}` }, { source: `i:${i}`, target: `own:${i}` });
+  }
+  for (let i = 0; i < 48; i++) nodes.push({ id: `shared:${i}`, kind: 'indicator', type: 'domain', label: `network-${i}.test`, degree: 25 });
+  await page.route('**/api/v1/graph', (route) => route.fulfill({ json: { success: true, nodes, edges, truncated: true } }));
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/#/graph?min=1');
+  await expect(page.locator('.graph-density')).toContainText('из 2448 узлов');
+  await expect(page.locator('.graph-density')).toContainText('Представители сетей');
+  await expect(page.locator('.viz canvas').first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('overview-2d.png') });
+  await page.getByRole('button', { name: 'Все узлы', exact: true }).click();
+  await expect(page.locator('.graph-density')).toContainText('2448 из 2448');
+  await page.getByRole('button', { name: 'Обзор', exact: true }).click();
+  await page.getByRole('button', { name: '3D', exact: true }).click();
+  await expect(page.getByTestId('graph-3d').locator('canvas')).toBeVisible();
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: test.info().outputPath('overview-3d.png') });
+  // Видимый canvas недостаточен: проверяем, что узлы действительно занимают экран.
+  const shot = await page.getByTestId('graph-3d').locator('canvas').screenshot();
+  const lit = await page.evaluate(async (base64) => {
+    const img = new Image(); img.src = 'data:image/png;base64,' + base64; await img.decode();
+    const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
+    const ctx = canvas.getContext('2d')!; ctx.drawImage(img, 0, 0);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) > 95 && pixels[i] + pixels[i + 1] + pixels[i + 2] > 190) count++;
+    return count;
+  }, shot.toString('base64'));
+  expect(lit).toBeGreaterThan(300);
+  await page.selectOption('#gf-color', 'status');
+  await expect(page.getByRole('button', { name: '3D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('graph-3d').locator('canvas')).toBeVisible();
+  expect(errors).toEqual([]);
+});

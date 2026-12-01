@@ -178,7 +178,8 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
         ctx.beginPath(); ctx.moveTo(e.s.x, e.s.y); ctx.lineTo(e.t.x, e.t.y); ctx.stroke();
         if (cross) ctx.setLineDash([]);
       }
-      const labels = view.k > 1.15 || nodes.length <= 24;
+      const labels = nodes.length <= 80 || (view.k > 1.6 && nodes.length <= 500);
+      let labelCount = 0;
       ctx.font = 10 / view.k + 'px "JetBrains Mono", "DejaVu Sans Mono", monospace';
       ctx.textBaseline = 'middle';
       for (const n of nodes) {
@@ -199,7 +200,8 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
             ctx.beginPath(); ctx.arc(n.x, n.y, r + 3 / view.k, 0, 6.2832); ctx.stroke();
           }
         }
-        if (labels || n === hover || (lit && lit.has(n))) {
+        if (n === hover || (lit && lit.has(n)) || (labels && labelCount < 100)) {
+          labelCount++;
           ctx.fillStyle = n === hover ? '#fff' : '#9a9aa2';
           const text = n.kind === 'incident' ? '#' + n.ref : n.label.length > 26 ? n.label.slice(0, 25) + '…' : n.label;
           ctx.fillText(text, n.x + r + 4 / view.k, n.y);
@@ -229,7 +231,7 @@ export function mountCanvasGraph(box: HTMLElement, data: GraphData, opts: Canvas
     function resize() {
       const r = box.getBoundingClientRect();
       if (!r.width || !r.height) return;
-      W = r.width; H = r.height; dpr = window.devicePixelRatio || 1;
+      W = r.width; H = r.height; dpr = Math.min(window.devicePixelRatio || 1, nodes.length > 500 ? 1.5 : 2);
       canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
       if (!raf) draw();
     }

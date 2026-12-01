@@ -16,7 +16,7 @@ import type { GraphData, GraphNode, IndicatorType } from './types';
 import { incidentPath, INDICATOR_TYPES, indicatorPath, networkColor, TYPE_COLORS } from './util';
 
 const MONO = '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
-const FADED = '#1a1a1e';
+const FADED = '#16202b';
 const SHARED_RING = '#ff5f57';
 
 interface Props {
@@ -126,10 +126,11 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
     const open = (n: GraphNode) =>
       go.current(n.kind === 'incident' ? incidentPath(n.ref ?? 0) : indicatorPath(n.type ?? 'other', n.label));
     const useCanvas = () => {
+      const fallbackLayout = separate ?? (data.nodes.length > 400 ? separateLayout(data) : null);
       const h = mountCanvasGraph(el, data, {
         onOpen: open, focus, label: ariaLabel,
         incidentColor: colorBy === 'network' ? byNetwork : undefined,
-        positions: separate?.positions, groups: separate?.groups, groupLabel: label, groupOf: separate?.groupOf,
+        positions: fallbackLayout?.positions, groups: fallbackLayout?.groups, groupLabel: label, groupOf: fallbackLayout?.groupOf,
       });
       fit.current = h.fit;
       setEngine('canvas');
@@ -189,11 +190,13 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
             ],
           }),
         },
-        defaultEdgeColor: '#2e2e33',
+        defaultEdgeColor: n > 400 ? '#243548' : '#34485e',
         labelColor: { color: '#9a9aa2' },
         labelFont: MONO,
         labelSize: 11,
-        labelRenderedSizeThreshold: n <= 40 ? 0 : n <= 400 ? 7 : 9,
+        labelDensity: n > 400 ? 0.04 : 0.12,
+        labelGridCellSize: 100,
+        labelRenderedSizeThreshold: n <= 40 ? 0 : n <= 400 ? 8 : 13,
         defaultDrawNodeHover: drawHover,
         hideEdgesOnMove: n > 1500,
         zIndex: true,
@@ -218,13 +221,21 @@ export default function GraphView({ data, size, focus, tools, onReady, colorBy =
       const tags = (separate?.groups ?? []).map((g) => {
         const tag = document.createElement('span');
         tag.textContent = label(g);
+        const region = document.createElement('div');
+        region.className = 'group-region';
+        overlay.append(region);
         overlay.append(tag);
-        return { g, tag };
+        return { g, tag, region };
       });
       const placeTags = () => {
-        for (const { g, tag } of tags) {
+        for (const { g, tag, region } of tags) {
           const top = renderer.graphToViewport({ x: g.x, y: -(g.y - g.r) });
           const left = renderer.graphToViewport({ x: g.x - g.r, y: -g.y });
+          const center = renderer.graphToViewport({ x: g.x, y: -g.y });
+          const radius = Math.abs(center.x - left.x);
+          region.style.width = region.style.height = `${radius * 2}px`;
+          region.style.transform = `translate(${center.x - radius}px, ${center.y - radius}px)`;
+          tag.style.display = radius < 36 ? 'none' : '';
           // Подпись не шире круга сети.
           tag.style.maxWidth = Math.max(60, 2 * (top.x - left.x)) + 'px';
           tag.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -110%)`;

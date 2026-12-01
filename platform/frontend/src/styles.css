@@ -313,3 +313,15 @@ button.small { padding: 2px 8px; font-size: 11px; }
 .graph-mode .hint { top: 48px; }
 .graph-page .truncated { left: auto; right: 12px; top: 48px; }
 .graph-page .graph-filters { top: 72px; }
+
+/* Спокойный фон, тонкие границы сетей и компактные элементы управления. */
+.graph-mode .viz { background: radial-gradient(ellipse at 50% 45%, #111d2b 0%, #080d16 65%, #060a11 100%); }
+.viz .group-labels .group-region { position: absolute; left: 0; top: 0; border: 1px solid rgba(124, 162, 200, .16); border-radius: 50%; background: rgba(76, 113, 148, .025); }
+.viz .group-labels span { color: #94abc2; font-size: 10px; background: rgba(8, 13, 22, .8); padding: 3px 7px; border-radius: 6px; }
+.graph-mode-controls { padding: 4px; gap: 3px; border: 1px solid #263649; border-radius: 10px; background: rgba(9, 16, 26, .94); }
+.graph-mode-controls button { border-radius: 6px; padding: 5px 10px; background: transparent; border-color: transparent; }
+.graph-mode-controls button[aria-pressed="true"] { background: #1a2e44; border-color: #355877; color: #c4e1ff; }
+.graph-mode-controls .graph-detail { border-left: 1px solid #2c3c50; margin-left: 4px; }
+.graph-density { position: absolute; z-index: 4; left: 300px; right: 130px; bottom: 45px; color: #9dafc4; font: 11px var(--mono); text-align: center; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: rgba(8, 14, 23, .92); }
+.graph-mode .hint { color: #8193a8; }
+@media (max-width: 800px) { .graph-density { left: 12px; right: 12px; bottom: 60px; font-size: 10px; } }

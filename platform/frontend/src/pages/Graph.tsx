@@ -66,7 +66,7 @@ export default function GraphPage() {
 
   return (
     <div className="graph-page">
-      <GraphMode key={key} data={data} size="full" emptyMessage={t('gf.empty')} tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
+      <GraphMode data={data} size="full" emptyMessage={t('gf.empty')} tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
       {graph.data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
 
       <aside className={'graph-filters' + (open ? '' : ' closed')} aria-label={t('gf.filters')}>

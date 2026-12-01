@@ -58,7 +58,7 @@ export const ru = {
     rejected: 'Заявка #{{id}} отклонена', done: 'Рассмотренные', doneEmpty: 'Рассмотренных заявок пока нет.',
     request: 'Заявка', result: 'Итог', reviewer: 'Кто рассмотрел', comment: 'Комментарий', incident: 'инцидент #{{id}}',
   },
-  graph3d: { mode: 'Режим графа', two: '2D', three: '3D', unavailable: '3D недоступен: используется 2D.', hint: 'перетаскивание — вращение · правая кнопка — сдвиг · колесо — масштаб · клик — открыть' },
+  graph3d: { overview: 'Обзор', detail: 'Все узлы', shown: 'На экране {{n}} из {{total}} узлов', overviewHint: 'Представители сетей, общие признаки и мосты. Выберите сеть для подробностей.', detailHint: 'Полная выборка: для плавной работы выберите одну сеть.',  mode: 'Режим графа', two: '2D', three: '3D', unavailable: '3D недоступен: используется 2D.', hint: 'перетаскивание — вращение · правая кнопка — сдвиг · колесо — масштаб · клик — открыть' },
   graph: { hint: 'колесо — масштаб · перетаскивание — сдвиг · клик — открыть', incident: 'инцидент', sharedNode: 'общий для нескольких', empty: 'Пока нечего показывать: нет инцидентов с индикаторами.', fit: 'По размеру', truncated: 'показаны только последние связи', layout: 'раскладка…', nodes: 'узлов: {{n}} · связей: {{e}}', aria: 'Граф связей: инцидентов {{i}}, индикаторов {{x}}' },
   svcs: {
     version: 'версия {{v}}', title: 'Реестр сервисов', list: 'Микросервисы', service: 'Сервис', address: 'Адрес', registered: 'Зарегистрирован (UTC)', empty: 'Микросервисы ещё не подключены.', note: 'Сервисы регистрируются сами при запуске. Ядро проверяет их каждые 10 секунд; если сервис не отвечает, ядро работает без него.', manual: 'Добавить вручную', name: 'Имя' },
@@ -253,7 +253,7 @@ export const en: Dict = {
     rejected: 'Request #{{id}} rejected', done: 'Reviewed', doneEmpty: 'No reviewed requests yet.',
     request: 'Request', result: 'Outcome', reviewer: 'Reviewed by', comment: 'Comment', incident: 'incident #{{id}}',
   },
-  graph3d: { mode: 'Граф режимі', two: '2D', three: '3D', unavailable: '3D қолжетімсіз: 2D қолданылады.', hint: 'сүйреу — айналдыру · оң жақ батырма — жылжыту · дөңгелек — масштаб · басу — ашу' },
+  graph3d: { overview: 'Overview', detail: 'All nodes', shown: 'Showing {{n}} of {{total}} nodes', overviewHint: 'Network samples, shared indicators and bridges. Select a network for details.', detailHint: 'Full sample: select one network for smoother navigation.',  mode: 'Граф режимі', two: '2D', three: '3D', unavailable: '3D қолжетімсіз: 2D қолданылады.', hint: 'сүйреу — айналдыру · оң жақ батырма — жылжыту · дөңгелек — масштаб · басу — ашу' },
   graph: { hint: 'wheel — zoom · drag — pan · click — open', incident: 'incident', sharedNode: 'shared by several', empty: 'Nothing to show yet: no incidents with indicators.', fit: 'Fit', truncated: 'only the latest links are shown', layout: 'layout…', nodes: 'nodes: {{n}} · links: {{e}}', aria: 'Link graph: {{i}} incidents, {{x}} indicators' },
   svcs: {
     version: 'version {{v}}', title: 'Service registry', list: 'Microservices', service: 'Service', address: 'Address', registered: 'Registered (UTC)', empty: 'No microservices connected yet.', note: 'Services register themselves on start. The core checks them every 10 seconds; if a service does not respond, the core works without it.', manual: 'Add manually', name: 'Name' },
@@ -446,7 +446,7 @@ export const kk: Dict = {
     rejected: '#{{id}} өтінімі қабылданбады', done: 'Қаралғандар', doneEmpty: 'Қаралған өтінімдер әзірге жоқ.',
     request: 'Өтінім', result: 'Нәтиже', reviewer: 'Кім қарады', comment: 'Түсініктеме', incident: '#{{id}} оқиғасы',
   },
-  graph3d: { mode: 'Graph mode', two: '2D', three: '3D', unavailable: '3D unavailable: using 2D.', hint: 'drag — rotate · right button — pan · wheel — zoom · click — open' },
+  graph3d: { overview: 'Шолу', detail: 'Барлық түйіндер', shown: '{{total}} түйіннің {{n}} көрсетілген', overviewHint: 'Желі үлгілері, ортақ индикаторлар мен көпірлер. Толығырақ көру үшін желіні таңдаңыз.', detailHint: 'Толық іріктеме: бірқалыпты жұмыс үшін бір желіні таңдаңыз.',  mode: 'Graph mode', two: '2D', three: '3D', unavailable: '3D unavailable: using 2D.', hint: 'drag — rotate · right button — pan · wheel — zoom · click — open' },
   graph: { hint: 'дөңгелек — масштаб · сүйреу — жылжыту · шерту — ашу', incident: 'оқиға', sharedNode: 'бірнешеуіне ортақ', empty: 'Әзірге көрсететін ештеңе жоқ: индикаторы бар оқиғалар жоқ.', fit: 'Өлшемге сай', truncated: 'тек соңғы байланыстар көрсетілген', layout: 'орналастыру…', nodes: 'түйіндер: {{n}} · байланыстар: {{e}}', aria: 'Байланыстар графы: {{i}} оқиға, {{x}} индикатор' },
   svcs: {
     version: 'нұсқа {{v}}', title: 'Сервистер тізілімі', list: 'Микросервистер', service: 'Сервис', address: 'Мекенжай', registered: 'Тіркелген (UTC)', empty: 'Микросервистер әлі қосылмаған.', note: 'Сервистер іске қосылғанда өздері тіркеледі. Ядро оларды 10 секунд сайын тексереді; сервис жауап бермесе, ядро онсыз жұмыс істейді.', manual: 'Қолмен қосу', name: 'Атауы' },

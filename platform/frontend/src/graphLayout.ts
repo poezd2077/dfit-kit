@@ -100,9 +100,32 @@ export function assignGroups(data: GraphData, includeSmall = false): Map<string,
 }
 
 /** Раскладка одной группы силовым методом; результат по центру, радиусом `target`. */
-function layoutGroup(ids: string[], edges: [string, string][], target: number): Map<string, Point> {
+function layoutGroup(ids: string[], edges: [string, string][], target: number, fast = false): Map<string, Point> {
   const out = new Map<string, Point>();
   if (ids.length === 1) { out.set(ids[0], { x: 0, y: 0 }); return out; }
+  if (fast || ids.length > 160) {
+    const links = new Map<string, string[]>();
+    for (const [s, t] of edges) { if (!links.has(t)) links.set(t, []); links.get(t)!.push(s); }
+    const hubs = ids.filter((id) => !id.startsWith('i:') && (links.get(id)?.length ?? 0) > 1).sort((a,b) => (links.get(b)?.length ?? 0) - (links.get(a)?.length ?? 0) || a.localeCompare(b));
+    const incidents = ids.filter((id) => id.startsWith('i:'));
+    incidents.forEach((id, i) => {
+      const a = i * 2.399963, r = target * (0.35 + 0.5 * Math.sqrt((i + 0.5) / incidents.length));
+      out.set(id, { x: Math.cos(a) * r, y: Math.sin(a) * r });
+    });
+    hubs.forEach((id, i) => {
+      const a = i * 2.399963, r = hubs.length === 1 ? 0 : target * 0.25 * Math.sqrt((i + 0.5) / hubs.length);
+      out.set(id, { x: Math.cos(a) * r, y: Math.sin(a) * r });
+    });
+    ids.filter((id) => !out.has(id)).forEach((id, i) => {
+      const parent = out.get(links.get(id)?.[0] ?? '');
+      const a = i * 2.399963;
+      const x = parent ? parent.x + Math.cos(a) * target * 0.09 : Math.cos(a) * target * 0.9;
+      const y = parent ? parent.y + Math.sin(a) * target * 0.09 : Math.sin(a) * target * 0.9;
+      const scale = Math.min(1, target / Math.max(1, Math.hypot(x, y)));
+      out.set(id, { x: x * scale, y: y * scale });
+    });
+    return out;
+  }
   const g = new Graph({ type: 'undirected' });
   ids.forEach((id, i) => {
     const a = i * 2.399963, r = 10 * Math.sqrt(i + 1); // одинаковый старт — одинаковый результат
@@ -126,8 +149,8 @@ function layoutGroup(ids: string[], edges: [string, string][], target: number): 
 
 /** Каждая сеть раскладывается отдельно и получает свой круг; круги укладываются рядами,
  *  крупные сети первыми. Одиночные случаи собираются в отдельный блок в конце. */
-export function separateLayout(data: GraphData): SeparateLayout {
-  const groupOf = assignGroups(data);
+export function separateLayout(data: GraphData, includeSmall = false): SeparateLayout {
+  const groupOf = assignGroups(data, includeSmall);
   const members = new Map<string, string[]>();
   for (const n of data.nodes) {
     const g = groupOf.get(n.id) ?? SINGLES;
@@ -152,7 +175,7 @@ export function separateLayout(data: GraphData): SeparateLayout {
   const placed: { key: string; ids: string[]; local: Map<string, Point>; r: number }[] = keys.map((key) => {
     const ids = members.get(key)!;
     const r = 28 + 24 * Math.sqrt(ids.length);
-    return { key, ids, local: layoutGroup(ids, inner.get(key) ?? [], r - 14), r };
+    return { key, ids, local: layoutGroup(ids, inner.get(key) ?? [], r - 14, data.nodes.length > 900), r };
   });
 
   // Укладка рядами: ширина ряда — около корня из общей площади, чтобы картина была ближе к квадрату.
