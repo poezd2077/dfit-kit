@@ -4,6 +4,7 @@
 #   ./run.sh demo [N]      — отдельная база tip_demo с тестовыми данными (N инцидентов, по умолчанию 1200)
 #   ./run.sh demo-reset    — удалить демо-базу, чтобы сгенерировать её заново
 #   ./run.sh core          — только ядро, без сервисов
+#   ./run.sh e2e           — браузерные проверки входа на отдельной базе tip_e2e
 #   ./run.sh test [...]    — все тесты (на отдельной базе tip_test)
 #   ./run.sh docker        — вся платформа в контейнерах (docker compose)
 #   ./run.sh import-sqlite [файл] — перенести данные из старой базы SQLite (по умолчанию data/tip.db)
@@ -262,6 +263,12 @@ case "$mode" in
   demo-reset)
     psql_db tip -c "DROP DATABASE IF EXISTS tip_demo"
     echo "Демо-база удалена. Создать заново: ./run.sh demo"; exit 0 ;;
+  e2e)
+    if [ "$(psql_db tip -tAc "SELECT 1 FROM pg_database WHERE datname = 'tip_e2e'")" != "1" ]; then
+      psql_db tip -c "CREATE DATABASE tip_e2e"
+    fi
+    export TIP_E2E_DATABASE_URL="$(db_url tip_e2e)"
+    (cd frontend && npm run build && npm run test:e2e); exit $? ;;
   test)
     shift
     psql_db tip -c "DROP DATABASE IF EXISTS tip_test" -c "CREATE DATABASE tip_test"
