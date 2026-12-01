@@ -72,12 +72,12 @@ export interface SeparateLayout {
 const SINGLES = 'singles';
 
 /** К какой группе относится каждый узел. Признак — к сети, где у него больше всего инцидентов. */
-function assignGroups(data: GraphData): Map<string, string> {
+export function assignGroups(data: GraphData, includeSmall = false): Map<string, string> {
   const sizes = networkSizes(data);
   const groupOf = new Map<string, string>();
   for (const n of data.nodes) {
     if (n.kind !== 'incident') continue;
-    const big = n.network != null && (sizes.get(n.network) ?? 0) > 1;
+    const big = n.network != null && (includeSmall || (sizes.get(n.network) ?? 0) > 1);
     groupOf.set(n.id, big ? 'net:' + n.network : SINGLES);
   }
   const votes = new Map<string, Map<string, number>>();

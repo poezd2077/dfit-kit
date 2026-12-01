@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { download, get } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import GraphView from '../GraphView';
+import GraphMode from '../GraphMode';
 import type { NetworkDetail } from '../types';
 import { ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
 import { incidentPath, isStaff, networkColor, percent } from '../util';
@@ -79,7 +79,8 @@ export default function NetworkPage() {
           </Panel>
         </div>
         <Panel title={t('net.graph')} right={<Link to={'/graph?net=' + net.id}>{t('inc.wholeGraph')} →</Link>}>
-          <GraphView key={id} data={graph} size="mid" />
+          <GraphMode key={id} data={graph} size="mid" />
+          {graph.truncated && <div className="note" role="status">{t('graph.truncated')}</div>}
         </Panel>
       </div>
     </div>

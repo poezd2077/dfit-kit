@@ -302,3 +302,14 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 button.small { padding: 2px 8px; font-size: 11px; }
 .banner { border: 1px solid var(--line2); padding: 10px 12px; margin: 0 0 14px; }
 .banner.warn { border-color: var(--warn); color: var(--warn); }
+
+/* Переключатель остаётся доступен над обоими рисовальщиками. */
+.graph-mode { position: relative; min-width: 0; }
+.graph-mode-controls { position: absolute; z-index: 5; top: 10px; left: 12px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 24px); }
+.graph-mode-controls button, .graph-mode-controls [role="status"] { background: #101014; }
+.graph-mode-controls button[aria-pressed="true"] { border-color: #8fb4ff; color: #8fb4ff; }
+.graph-mode-controls [role="status"] { padding: 6px; font-size: 12px; }
+.graph-3d .sigma { overflow: hidden; }
+.graph-mode .hint { top: 48px; }
+.graph-page .truncated { left: auto; right: 12px; top: 48px; }
+.graph-page .graph-filters { top: 72px; }

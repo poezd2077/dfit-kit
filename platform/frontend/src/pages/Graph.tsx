@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { get } from '../api';
-import GraphView from '../GraphView';
+import GraphMode from '../GraphMode';
 import { DEFAULT_FILTER, filterGraph, type GraphFilter, type GroupBox } from '../graphLayout';
 import type { GraphData, IncidentStatus, IndicatorType, NetworkList } from '../types';
 import { ErrorPanel, Loading } from '../ui';
@@ -66,9 +66,7 @@ export default function GraphPage() {
 
   return (
     <div className="graph-page">
-      {data.nodes.length
-        ? <GraphView key={key} data={data} size="full" tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
-        : <div className="viz full"><div className="blank">{t('gf.empty')}</div></div>}
+      <GraphMode key={key} data={data} size="full" emptyMessage={t('gf.empty')} tools colorBy={colorBy} layout={layout} groupLabel={groupLabel} />
       {graph.data.truncated && <div className="truncated">{t('graph.truncated')}</div>}
 
       <aside className={'graph-filters' + (open ? '' : ' closed')} aria-label={t('gf.filters')}>
