@@ -1,6 +1,7 @@
 // Фильтры графа и раскладка «каждая сеть отдельно». Чистые функции без DOM:
 // их проверяют тесты (graphLayout.test.ts) и используют оба рисовальщика графа.
 import Graph from 'graphology';
+import { INDICATOR_TYPES } from './util';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import type { GraphData, GraphNode, IncidentStatus, IndicatorType } from './types';
 
@@ -16,7 +17,7 @@ export interface GraphFilter {
 }
 
 export const DEFAULT_FILTER: GraphFilter = {
-  network: null, minSize: 2, types: ['phone', 'domain', 'url', 'email', 'username', 'name', 'other'], status: 'all', hideOneOff: false,
+  network: null, minSize: 2, types: [...INDICATOR_TYPES], status: 'all', hideOneOff: false,
 };
 
 /** Размер каждой сети: сколько в ней инцидентов. */

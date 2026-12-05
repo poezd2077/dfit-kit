@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 ENV OSINT_MAIGRET_PYTHON=/opt/maigret/bin/python
 COPY --from=urx /usr/local/cargo/bin/urx /usr/local/bin/urx
 ENV OSINT_URX=/usr/local/bin/urx
-COPY service.py osint_modules.py username_candidates.py ./
+COPY public_sources.py job_control.py job_worker.py service.py osint_modules.py username_candidates.py ./
 COPY vendor ./vendor
 USER tip
 ENV PYTHONUNBUFFERED=1

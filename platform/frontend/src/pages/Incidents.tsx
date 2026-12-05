@@ -1,5 +1,6 @@
+import { can } from '../permissions';
 import { useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -22,6 +23,7 @@ export function IncidentsPage() {
   const { user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const qc = useQueryClient();
   const { data, error } = useQuery({ queryKey: ['incidents'], queryFn: () => get<{ incidents: IncidentRow[] }>('/incidents') });
   const [sorting, setSorting] = useState<SortingState>([{ id: 'id', desc: true }]);
@@ -100,8 +102,8 @@ export function IncidentsPage() {
         <span className="dim mono">{data.incidents.length}</span>
         {staff && (
           <span className="toolbar">
-            <button className="ghost" onClick={() => void download('/export/incidents.csv', 'incidents.csv').catch(toast.error)}>{t('cases.exportCsv')}</button>
-            <button className="ghost" title={t('cases.importHint')} onClick={() => file.current?.click()}>{t('cases.importCsv')}</button>
+            {can(user, 'reports.export') && <button className="ghost" onClick={() => void download('/export/incidents.csv', 'incidents.csv').catch(toast.error)}>{t('cases.exportCsv')}</button>}
+            {can(user, 'incidents.import') && <button className="ghost" title={t('cases.importHint')} onClick={() => file.current?.click()}>{t('cases.importCsv')}</button>}
             <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => void importCsv(e.target.files?.[0])} />
           </span>
         )}
@@ -114,15 +116,18 @@ export function IncidentsPage() {
           </ul>
         </Panel>
       )}
-      <div className="grid g23">
-        {staff ? (
-          <Panel title={t('inc.newTitle')} flush={false}><CaseForm submitLabel={t('common.create')} onSubmit={create} /></Panel>
-        ) : (
+      <div className="grid incident-workspace">
+        {can(user, 'incidents.create') ? (
+          <details className="incident-create" open={searchParams.get('create') === '1' || undefined}>
+            <summary>+ {t('inc.newTitle')}</summary>
+            <Panel title={t('inc.newTitle')} flush={false}><CaseForm submitLabel={t('common.create')} onSubmit={create} /></Panel>
+          </details>
+        ) : can(user, 'requests.create') ? (
           <Panel title={t('inc.reportTitle')} flush={false}>
             <p style={{ marginTop: 0 }}>{t('inc.reportText')}</p>
             <Link to="/requests">{t('dash.submit')} →</Link>
           </Panel>
-        )}
+        ) : null}
         <Panel title={t('inc.allTitle')} right={<span className="mono">{t('common.shown', { n: shown, total: data.incidents.length })}</span>}>
           <div className="filters">
             <input type="search" placeholder={t('inc.filter')} aria-label={t('inc.filter')} value={filter}

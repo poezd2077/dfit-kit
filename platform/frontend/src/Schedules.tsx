@@ -1,0 +1,42 @@
+import {useState} from 'react';
+import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {Link} from 'react-router-dom';
+import {useTranslation} from 'react-i18next';
+import {get,post,put,del} from './api';
+import {Panel} from './ui';
+import {useAuth} from './auth';
+import {can} from './permissions';
+type Policy={revision:number;enabled:boolean;external_enabled:boolean};
+type Schedule={id:number;owner_id:number;kind:string;config:unknown;sources_accessible:boolean;enabled:boolean;revision:number;attempts:number;max_runs:number;interval_hours:number;next_run_at:string;expires_at:string;expired:boolean;reason:string|null};
+type Run={id:number;ordinal:number;status:string;job_id:number|null;reason:string|null;created_at:string;job_state:string|null};
+export function ScheduleCreator({kind,sourcePlanId,indicatorId}:{kind:'incident_agent'|'specialist_agent'|'osint_mentions';sourcePlanId?:number;indicatorId?:number}){
+ const {t}=useTranslation(),{user}=useAuth(),qc=useQueryClient();const [hours,setHours]=useState(24),[runs,setRuns]=useState(10),[days,setDays]=useState(14),[delay,setDelay]=useState(60),[sending,setSending]=useState(false),[created,setCreated]=useState<number|null>(null),[error,setError]=useState('');
+ if(!can(user,'schedules.manage')||(kind==='osint_mentions'&&!can(user,'schedules.external')))return null;
+ return <details className="schedule-creator"><summary>{t('schedules.create')}</summary><p className="note">{t('schedules.creatorNote')}</p><form onSubmit={e=>{e.preventDefault();setSending(true);setError('');void post<{schedule_id:number}>('/schedules',{kind,source_plan_id:sourcePlanId??null,indicator_id:indicatorId??null,interval_hours:hours,max_runs:runs,lifetime_days:days,start_delay_minutes:delay}).then(async v=>{setCreated(v.schedule_id);await qc.invalidateQueries({queryKey:['schedules']});}).catch(e=>setError(e.message)).finally(()=>setSending(false));}}>
+ <div className="fields"><label>{t('schedules.interval')}<input type="number" min={1} max={168} required value={hours} onChange={e=>setHours(Number(e.target.value))}/></label><label>{t('schedules.maxRuns')}<input type="number" min={1} max={100} required value={runs} onChange={e=>setRuns(Number(e.target.value))}/></label><label>{t('schedules.lifetime')}<input type="number" min={1} max={90} required value={days} onChange={e=>setDays(Number(e.target.value))}/></label><label>{t('schedules.delay')}<input type="number" min={1} max={10080} required value={delay} onChange={e=>setDelay(Number(e.target.value))}/></label></div>
+ <button disabled={sending}>{t('schedules.saveDisabled')}</button>{error&&<p role="alert">{error}</p>}{created&&<p role="status">{t('schedules.created',{id:created})} <Link to="/jobs">{t('schedules.openManager')}</Link></p>}</form></details>;
+}
+function PolicyEditor({policy,refresh}:{policy:Policy;refresh:()=>Promise<unknown>}){
+ const {t}=useTranslation();const [draft,setDraft]=useState<Policy|null>(null),[error,setError]=useState(''),[sending,setSending]=useState(false);const value=draft??policy;
+ return <details><summary>{t('schedules.policy')}</summary><p className="note">{t('schedules.policyNote')}</p><form onSubmit={e=>{e.preventDefault();setSending(true);setError('');void put('/settings/schedules',{expected_revision:policy.revision,enabled:value.enabled,external_enabled:value.external_enabled}).then(async()=>{setDraft(null);await refresh();}).catch(e=>setError(e.message)).finally(()=>setSending(false));}}><label className="agent-check"><input type="checkbox" checked={value.enabled} disabled={sending} onChange={e=>setDraft({...value,enabled:e.target.checked,external_enabled:e.target.checked&&value.external_enabled})}/>{t('schedules.allow')}</label><label className="agent-check"><input type="checkbox" checked={value.external_enabled} disabled={sending||!value.enabled} onChange={e=>setDraft({...value,external_enabled:e.target.checked})}/>{t('schedules.allowExternal')}</label><button disabled={sending||draft===null}>{t('common.save')}</button>{error&&<p role="alert">{error}</p>}</form></details>;
+}
+export default function Schedules(){
+ const {t}=useTranslation(),{user}=useAuth(),qc=useQueryClient();const [selected,setSelected]=useState<number|null>(null),[accepted,setAccepted]=useState<number|null>(null),[sending,setSending]=useState(false),[error,setError]=useState('');
+ const policy=useQuery({queryKey:['schedule-policy'],queryFn:()=>get<{policy:Policy}>('/settings/schedules')});
+ const list=useQuery({queryKey:['schedules'],queryFn:()=>get<{schedules:Schedule[]}>('/schedules'),refetchInterval:10000});
+ const detail=useQuery({queryKey:['schedule-detail',selected],queryFn:()=>get<{schedule:Schedule;runs:Run[]}>(`/schedules/${selected}`),enabled:selected!==null,refetchInterval:selected?5000:false});
+ const refresh=async()=>{await qc.invalidateQueries({queryKey:['schedules']});await qc.invalidateQueries({queryKey:['schedule-policy']});await qc.invalidateQueries({queryKey:['schedule-detail']});await qc.invalidateQueries({queryKey:['jobs']});};
+ const act=async(fn:()=>Promise<unknown>)=>{setSending(true);setError('');try{await fn();setAccepted(null);await refresh();}catch(e){setError((e as Error).message);}finally{setSending(false);}};
+ return <Panel title={t('schedules.title')} flush={false}><p>{t('schedules.note')}</p><p className="note">{t('schedules.limits')}</p>{policy.data?.policy&&<p role="status">{t(policy.data.policy.enabled?'schedules.allowed':'schedules.disabled')} · {t(policy.data.policy.external_enabled?'schedules.externalOn':'schedules.externalOff')}</p>}
+ {(policy.error||list.error||detail.error||error)&&<p role="alert">{policy.error?.message??list.error?.message??detail.error?.message??error}</p>}
+ {can(user,'schedules.policy')&&policy.data?.policy&&<PolicyEditor policy={policy.data.policy} refresh={refresh}/>}
+ <button className="ghost" disabled={sending} onClick={()=>void refresh()}>{t('jobs.refresh')}</button>
+ {!list.data?.schedules?.length&&<p>{t('schedules.empty')}</p>}
+ {list.data?.schedules?.map(s=><article className="schedule-entry" key={s.id}><h4>#{s.id} · {t('jobs.kinds.'+s.kind)}{s.owner_id!==user?.id&&` · ${t('schedules.owner')} #${s.owner_id}`}</h4><p>{t(s.enabled?'schedules.on':'schedules.off')} · {t('schedules.progress',{n:s.attempts,total:s.max_runs})} · {t('schedules.every',{hours:s.interval_hours})}</p><p>{t('schedules.next',{at:s.next_run_at})} · {t('schedules.expires',{at:s.expires_at})}</p>{s.reason&&<p role="status">{t('schedules.reasons.'+s.reason,{defaultValue:t('schedules.reasons.error')})}</p>}
+ {s.config!=null&&<details><summary>{t('schedules.scope')}</summary><pre className="wrap">{JSON.stringify(s.config,null,2)}</pre></details>}{!s.sources_accessible&&s.owner_id===user?.id&&<p>{t('schedules.inaccessible')}</p>}
+ {!s.enabled&&s.owner_id===user?.id&&<label className="agent-check"><input type="checkbox" checked={accepted===s.id} disabled={sending||s.expired||s.attempts>=s.max_runs||!s.sources_accessible} onChange={e=>setAccepted(e.target.checked?s.id:null)}/>{t('schedules.consent')}</label>}
+ <div className="actions">{s.enabled?<button disabled={sending} onClick={()=>void act(()=>put(`/schedules/${s.id}`,{expected_revision:s.revision,enabled:false,accept_updated_sources:false}))}>{t('schedules.pause')}</button>:s.owner_id===user?.id&&<button disabled={sending||accepted!==s.id||!policy.data?.policy.enabled||(s.kind==='osint_mentions'&&!policy.data?.policy.external_enabled)||s.expired||s.attempts>=s.max_runs||!s.sources_accessible} onClick={()=>void act(()=>put(`/schedules/${s.id}`,{expected_revision:s.revision,enabled:true,accept_updated_sources:true}))}>{t('schedules.enable')}</button>}
+ <button className="ghost" onClick={()=>setSelected(selected===s.id?null:s.id)}>{t('schedules.history')}</button>{s.owner_id===user?.id&&<button className="ghost" disabled={sending} onClick={()=>void act(async()=>{await del(`/schedules/${s.id}`);if(selected===s.id)setSelected(null);})}>{t('schedules.delete')}</button>}</div>
+ {selected===s.id&&detail.data&&<div>{!detail.data.runs.length&&<p>{t('schedules.noRuns')}</p>}{detail.data.runs.map(r=><p key={r.id}>#{r.ordinal} · {r.created_at} UTC · {t('schedules.runStates.'+r.status)}{r.job_state&&' · '+t('jobs.states.'+r.job_state)}{r.reason&&' · '+t('schedules.reasons.'+r.reason,{defaultValue:t('schedules.reasons.error')})}{r.job_id&&<> · <Link to={`/jobs?job=${r.job_id}`}>{t('schedules.job',{id:r.job_id})}</Link></>}</p>)}</div>}</article>)}
+ </Panel>;
+}

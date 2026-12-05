@@ -1,15 +1,3 @@
-"""Дополнительные модули OSINT Service (вне vendor/): поиск по локальным файлам и веб-поиск через DuckDuckGo.
-
-Написано по заданию 18.11.2026. Отличия от присланного кода — только там, где он не совпадал
-с настоящим API инструмента друга или нарушал правила платформы:
-  * импорты — из osint_toolkit.core.models / osint_toolkit.modules.base (vendor/ подключён через sys.path);
-  * Confidence.POSSIBLE в инструменте нет — веб-находки помечаются Confidence.UNVERIFIED;
-  * availability() возвращает Availability, applicability() — None («подходит»);
-  * сеть проверяется как ctx.net.enabled (ctx.net — объект, он всегда «истинный»);
-  * без подмены User-Agent: один честный заголовок; обход капчи и блокировок не делаем;
-  * локальные файлы — из отдельной папки (OSINT_LOCAL_DIR, по умолчанию services/osint/local_data/),
-    а не из рабочей папки процесса, где лежат файлы самой платформы.
-"""
 import asyncio
 import csv
 import io
@@ -382,7 +370,7 @@ class WebCascadeSearchModule(BaseModule):
     search_url = "https://html.duckduckgo.com/html/"
 
     def availability(self, settings):
-        return Availability(True)
+        return Availability(os.environ.get("OSINT_DDG_ENABLED", "0") == "1", "DuckDuckGo выключен; включается отдельно через OSINT_DDG_ENABLED=1")
 
     def applicability(self, target, settings):
         return None
@@ -395,7 +383,7 @@ class WebCascadeSearchModule(BaseModule):
             return out
 
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, headers=HEADERS) as client:
-            for search_query in self._build_search_targets(query):
+            for search_query in self._build_search_targets(query)[:4]:
                 if len(out.findings) >= MAX_FINDINGS_PER_MODULE:
                     out.limitations.append(f"Достигнут лимит {MAX_FINDINGS_PER_MODULE} находок")
                     break
@@ -412,7 +400,8 @@ class WebCascadeSearchModule(BaseModule):
                             f"DDG: {platform}", link,
                             "Результат поисковой выдачи DuckDuckGo"))
                 except Exception as exc:
-                    out.errors.append(f"{search_query}: {exc}")
+                    out.errors.append(f"Источник поиска: {exc}")
+                    break
                 await asyncio.sleep(random.uniform(0.8, 1.6))
         return out
 

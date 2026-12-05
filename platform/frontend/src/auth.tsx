@@ -46,6 +46,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setReady(true));
   }, []);
 
+  // Сервер проверяет права при каждом запросе; интерфейс обновляет меню и сбрасывает старые данные.
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const sync = async () => {
+      try {
+        const next = (await get<{ user: User }>('/me')).user;
+        if (active && (next.role !== user.role || next.permissions_revision !== user.permissions_revision)) {
+          qc.clear(); setUser(next);
+        }
+      } catch { /* Ошибка входа обрабатывается клиентом API. */ }
+    };
+    const timer = window.setInterval(() => void sync(), 30000);
+    const focus = () => { void sync(); };
+    window.addEventListener('focus', focus);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', focus); };
+  }, [user, qc]);
+
   const login = useCallback(async (username: string, password: string, code?: string, remember = true) => {
     await post('/auth/login', { username, password, code: code ?? '', remember });
     const me = await get<{ user: User }>('/me');

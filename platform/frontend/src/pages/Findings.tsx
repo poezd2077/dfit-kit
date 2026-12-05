@@ -1,3 +1,6 @@
+import SpecialistAgent from '../SpecialistAgent';
+import { useAuth } from '../auth';
+import { can } from '../permissions';
 // Находки Collector Service из открытых источников: следователь принимает их в инцидент или отклоняет.
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -22,6 +25,7 @@ export function sourceLabel(t: TFunction, source: string): string {
 
 function Row({ f, checked, onCheck }: { f: Finding; checked: boolean; onCheck: (on: boolean) => void }) {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -41,7 +45,7 @@ function Row({ f, checked, onCheck }: { f: Finding; checked: boolean; onCheck: (
   return (
     <div className="req finding">
       <div className="finding-head">
-        {f.status === 'new' && <input type="checkbox" aria-label={t('find.select', { id: f.id })} checked={checked} onChange={(e) => onCheck(e.target.checked)} />}
+        {can(user, 'findings.reject') && f.status === 'new' && <input type="checkbox" aria-label={t('find.select', { id: f.id })} checked={checked} onChange={(e) => onCheck(e.target.checked)} />}
         <TypeTag type={f.type} />
         <IndicatorLink type={f.type} value={f.value} />
         {f.known && <span className="tag hit">{t('find.known')}</span>}
@@ -54,10 +58,10 @@ function Row({ f, checked, onCheck }: { f: Finding; checked: boolean; onCheck: (
       {f.context && <p className="wrap pre">{f.context}</p>}
       {f.status === 'new' ? (
         <div className="row" style={{ marginTop: 8 }}>
-          <button className="fit" disabled={busy} onClick={() => void accept()}>{target ? t('find.addTo', { id: target }) : t('find.accept')}</button>
-          <input className="narrow" inputMode="numeric" placeholder={t('find.incidentNo')} aria-label={t('find.incidentNo')}
-            value={target} onChange={(e) => setTarget(e.target.value.replace(/\D/g, ''))} />
-          <button className="ghost fit" disabled={busy} onClick={() => void reject()}>{t('find.reject')}</button>
+          {can(user, 'findings.accept') && <button className="fit" disabled={busy} onClick={() => void accept()}>{target ? t('find.addTo', { id: target }) : t('find.accept')}</button>}
+          {can(user, 'findings.accept') && <input className="narrow" inputMode="numeric" placeholder={t('find.incidentNo')} aria-label={t('find.incidentNo')}
+            value={target} onChange={(e) => setTarget(e.target.value.replace(/\D/g, ''))} />}
+          {can(user, 'findings.reject') && <button className="ghost fit" disabled={busy} onClick={() => void reject()}>{t('find.reject')}</button>}
         </div>
       ) : (
         <div className="dim">
@@ -73,6 +77,7 @@ function Row({ f, checked, onCheck }: { f: Finding; checked: boolean; onCheck: (
 
 export function FindingsPage() {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
   const [status, setStatus] = useState<FindingStatus>('new');
@@ -116,8 +121,9 @@ export function FindingsPage() {
         </select>
         <label className="check"><input type="checkbox" checked={onlyKnown} onChange={(e) => reset(() => setOnlyKnown(e.target.checked))} /> {t('find.onlyKnown')}</label>
       </div>
+      {can(user,'specialists.collector') && <SpecialistAgent topic="collector" targetId={0} records={data.findings.map(f=>({id:f.id,label:f.type+': '+f.value}))}/>}
       <Panel title={t('find.list')} right={data.total} flush={false}>
-        {status === 'new' && pageIds.length > 0 && (
+        {can(user, 'findings.reject') && status === 'new' && pageIds.length > 0 && (
           <div className="row" style={{ marginBottom: 8 }}>
             <label className="check"><input type="checkbox" checked={pageIds.every((id) => picked.has(id))}
               onChange={(e) => setPicked(e.target.checked ? new Set(pageIds) : new Set())} /> {t('find.selectPage')}</label>

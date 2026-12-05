@@ -22,7 +22,7 @@ async fn main() {
     if args.get(1).map(String::as_str) == Some("check") {
         let docker = env::var("TIP_CHECK_DOCKER").as_deref() == Ok("1");
         let targets: Vec<(String, String)> = [("core", 8080), ("hash", 8101), ("search", 8102), ("graph", 8103),
-            ("analyzer", 8104), ("osint", 8105), ("collector", 8106)].into_iter().map(|(name, port)| {
+            ("analyzer", 8104), ("osint", 8105), ("collector", 8106), ("llm", 8107), ("ocr", 8108)].into_iter().map(|(name, port)| {
             let host = if docker && name != "core" { name } else { "127.0.0.1" };
             let url = env::var(format!("TIP_CHECK_{}_URL", name.to_uppercase())).unwrap_or_else(|_| format!("http://{host}:{port}"));
             (name.to_string(), url)
@@ -134,6 +134,8 @@ async fn main() {
         .with_retention_days(retention_days);
     tokio::spawn(tip_core::health_loop(state.clone()));
     tokio::spawn(tip_core::osint_loop(state.clone()));
+    tokio::spawn(tip_core::job_loop(state.clone()));
+    tokio::spawn(tip_core::schedule_loop(state.clone()));
     tokio::spawn(tip_core::retention_loop(state.clone()));
     let app = tip_core::build_app(state, &web_dir);
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("порт занят");

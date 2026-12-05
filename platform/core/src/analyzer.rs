@@ -75,8 +75,13 @@ pub(crate) struct EnrichIn {
 /// Запрашивает сведения о домене во внешних источниках (DNS, RDAP) и сохраняет их.
 /// Только по явной просьбе следователя: наружу уходит имя домена.
 pub(crate) async fn enrich_indicator(State(st): State<AppState>, user: AuthUser, ApiJson(e): ApiJson<EnrichIn>) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("osint.run")?;
     let host = host_of(&e.kind, &e.value).ok_or_else(|| ApiError::bad("Сведения есть только для доменов и ссылок"))?;
+    let value=normalize(&e.kind,&e.value).map_err(ApiError::bad)?;
+    if e.kind=="domain" {
+        let visible:Vec<(String,String)>=sqlx::query_as(&format!("SELECT DISTINCT x.type,x.value FROM indicators x WHERE x.type IN ('domain','url') AND {} AND x.value ILIKE $1",user.indicator_filter("x"))).bind(like_pattern(&value)).fetch_all(&st.db).await?;
+        if !visible.iter().any(|(kind,v)|host_of(kind,v).as_deref()==Some(value.as_str())) {return Err(ApiError::not_found("Индикатор"));}
+    }else{user.check_indicator(&st,&e.kind,&value).await?;}
     let body = json!({ "domain": host });
     let v = call_service_within(&st, "analyzer-service", "/enrich/domain", &body, Duration::from_secs(25))
         .await

@@ -10,6 +10,8 @@ GET  /api/v1/health -> состояние и что доступно
 Находки, которые условия поискового провайдера запрещают хранить (ephemeral), наружу не отдаются.
 Правила те же, что у остальных сервисов: токен X-Service-Token, регистрация в ядре, единый формат ошибок.
 """
+from job_control import ProcessJobs
+from pathlib import Path as JobPath
 import asyncio
 import hmac
 import json
@@ -39,6 +41,7 @@ from osint_toolkit.net.services import NetworkServices  # noqa: E402
 from osint_toolkit.modules.username.maigret import DISCLAIMER, parse_report  # noqa: E402
 
 # Свои модули (вне vendor/): локальные файлы и веб-поиск через DuckDuckGo.
+from public_sources import PublicSourcesModule, source_diagnostics
 from osint_modules import LocalFilesSearchModule, SocialMediaSearchModule, UrxArchiveModule, WebCascadeSearchModule  # noqa: E402
 import username_candidates  # noqa: E402  варианты ников (username-generation-guide)
 
@@ -89,7 +92,12 @@ def settings(channels=None):
     extra = {}
     if channels:
         extra = {"tg_channels": ",".join(channels), "tg_max_channels": max(len(channels), 20), "tg_variants": 4}
-    return Settings(_env_file=None, **extra)
+    configured = Settings(_env_file=None, **extra)
+    # Жёсткие потолки нагрузки сервиса; значения окружения могут лишь уменьшить их.
+    return configured.model_copy(update={"search_max_queries":min(configured.search_max_queries,4),
+        "search_results":min(configured.search_results,5),"verify_pages":min(configured.verify_pages,2),
+        "verify_documents":0,"verify_social":0,"http_concurrency":min(configured.http_concurrency,2),
+        "tg_max_channels":min(configured.tg_max_channels,5),"tg_variants":min(configured.tg_variants,3)})
 
 
 def finding_json(f):
@@ -104,7 +112,7 @@ async def run_modules(value, modules, network, channels=None, kind=TargetType.PH
     s = settings(channels)
     target = parse_as(value, kind, default_region=s.default_region)
     net = NetworkServices(s) if network else None
-    found, limits, errors, ran, skipped, hidden = [], [], [], [], [], 0
+    found, coverage, limits, errors, ran, skipped, hidden = [], [], [], [], [], [], 0
     try:
         for module in modules:
             reason = module.availability(s)
@@ -127,13 +135,16 @@ async def run_modules(value, modules, network, channels=None, kind=TargetType.PH
                 if f.ephemeral or f.is_helper:
                     hidden += f.ephemeral
                     continue
+                if f.attribute.endswith("_search_scope"):
+                    coverage.append(finding_json(f))
+                    continue
                 found.append(finding_json(f))
             limits += [x for x in list(out.limitations) + list(module.limitations) if x not in limits]
             errors += ["%s: %s" % (module.name, e) for e in out.errors]
     finally:
         if net:
             await net.aclose()
-    return {"phone": target.normalized, "value": target.normalized, "findings": found, "limitations": limits, "errors": errors,
+    return {"phone": target.normalized, "value": target.normalized, "findings": found, "coverage": coverage, "limitations": limits, "errors": errors,
             "ran": ran, "skipped": skipped, "hidden_ephemeral": hidden}
 
 
@@ -152,12 +163,12 @@ CHECKS = {
     "phone": {"target": TargetType.PHONE, "analyze": lambda: [PhoneNumberingModule()], "analyze_net": False,
               "mentions": lambda: [PhoneMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
     "email": {"target": TargetType.EMAIL, "analyze": lambda: [EmailSyntaxModule(), DisposableEmailModule(), MxModule()],
-              "analyze_net": True, "mentions": lambda: [EmailMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
+              "analyze_net": True, "mentions": lambda: [PublicSourcesModule(), EmailMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
     # Сайт: история адресов в веб-архивах (urx) — по кнопке; сам сайт не открывается.
     "domain": {"target": TargetType.DOMAIN, "analyze": lambda: [], "analyze_net": False,
-               "mentions": lambda: [UrxArchiveModule()]},
+               "mentions": lambda: [PublicSourcesModule(), UrxArchiveModule()]},
     "name": {"target": TargetType.NAME, "analyze": lambda: [], "analyze_net": False,
-             "mentions": lambda: [NameMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
+             "mentions": lambda: [PublicSourcesModule(), NameMentionsModule(), KzTelegramMentions(), LocalFilesSearchModule(), WebCascadeSearchModule()]},
 }
 
 
@@ -216,7 +227,7 @@ def handle_username(body):
     """Ник: Maigret (профили на сайтах) + свои модули — локальные файлы и поиск по соцсетям.
     Ошибки своих модулей идут в extra_errors: они не должны помечать всю проверку неудачной."""
     result = maigret_check(body)  # неверный ник — ValueError раньше любых запросов
-    extra = asyncio.run(run_modules(result["username"], [LocalFilesSearchModule(), SocialMediaSearchModule()],
+    extra = asyncio.run(run_modules(result["username"], [PublicSourcesModule(), LocalFilesSearchModule(), SocialMediaSearchModule()],
                                     network=True, kind=TargetType.USERNAME))
     result["findings"] = extra["findings"]
     result["extra_errors"] = extra["errors"]
@@ -266,7 +277,15 @@ def handle_username_candidates(body):
     return {"candidates": username_candidates.candidates(kind, value)}
 
 
-ROUTES = {"/api/v1/indicator/analyze": handle_indicator_analyze, "/api/v1/indicator/mentions": handle_indicator_mentions,
+PROCESS_JOBS = ProcessJobs(str(JobPath(__file__).with_name("job_worker.py")))
+
+def handle_diagnostics(body):
+    if body:
+        raise ValueError("Диагностика не принимает индикаторы")
+    return {"checks":asyncio.run(source_diagnostics(settings().searxng_url)),"target_data_sent":False}
+
+
+ROUTES = {"/api/v1/diagnostics": handle_diagnostics,"/api/v1/indicator/analyze": handle_indicator_analyze, "/api/v1/indicator/mentions": handle_indicator_mentions,
           "/api/v1/phone/analyze": handle_analyze, "/api/v1/phone/mentions": handle_mentions,
           "/api/v1/username/check": handle_username, "/api/v1/username/candidates": handle_username_candidates}
 
@@ -289,14 +308,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/v1/health":
             ok, why = mentions_available()
             mok, mwhy = maigret_available()
-            self.reply(200, {"success": True, "service": NAME, "mentions_available": ok, "mentions_reason": why,
+            self.reply(200, {"success": True, "service": NAME, "jobs_supported": True, "mentions_available": ok, "mentions_reason": why, "capabilities":{"public_api_types":["domain","email","name","username"],"web_provider_configured":bool(settings().brave_api_key or settings().searxng_url),"ddg_enabled":os.environ.get("OSINT_DDG_ENABLED","0")=="1","max_search_queries":4,"http_concurrency":2},
                              "username_available": mok, "username_reason": mwhy})
         else:
             self.fail(404, "not_found", "Маршрут API: не найдено")
 
     def do_POST(self):
         handler = ROUTES.get(self.path)
-        if handler is None:
+        if handler is None and self.path not in ("/api/v1/jobs/execute", "/api/v1/jobs/cancel"):
             return self.fail(404, "not_found", "Маршрут API: не найдено")
         sent = self.headers.get("X-Service-Token", "")
         if not TOKEN or not hmac.compare_digest(sent.encode(), TOKEN.encode()):
@@ -309,7 +328,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.fail(400, "bad_request", "Нужен JSON-объект")
         try:
-            self.reply(200, {"success": True, **handler(body)})
+            if self.path == "/api/v1/jobs/cancel":
+                status, result = PROCESS_JOBS.cancel(body.get("id"))
+                self.reply(status, result)
+            elif self.path == "/api/v1/jobs/execute":
+                if set(body) != {"id", "path", "body"} or body.get("path") not in ROUTES or not isinstance(body.get("body"), dict):
+                    raise ValueError("Нужны id, path и body")
+                status, result = PROCESS_JOBS.run(body['id'], {"path": body['path'], "body": body['body']}, 1250)
+                self.reply(status, result)
+            else:
+                self.reply(200, {"success": True, **handler(body)})
         except ValueError as e:  # номер или ник не разобрался
             self.fail(400, "bad_request", "Не разобрано: %s" % e)
         except Exception as e:  # сбой модуля не должен ронять сервис

@@ -86,6 +86,7 @@ pub fn normalize(kind: &str, raw: &str) -> Result<String, String> {
             }
             Ok(joined)
         }
+        "card" | "iban" | "bitcoin" | "ethereum" | "tron" => crate::financial::normalize(kind, v),
         "other" => Ok(v.to_string()),
         _ => Err(format!(
             "Неизвестный тип индикатора «{kind}». Допустимые: {}",
@@ -140,6 +141,9 @@ pub fn mask(kind: &str, value: &str) -> String {
         format!("{start}•••{end}")
     };
     match kind {
+        "card" => keep(0, 4),
+        "iban" => keep(2, 4),
+        "bitcoin" | "ethereum" | "tron" => keep(4, 4),
         "phone" => keep(5, 2),
         // ФИО обычный пользователь видит только по первым буквам: «И••• И•••».
         "name" => value.split_whitespace().map(|w| format!("{}•••", w.chars().next().unwrap_or('•'))).collect::<Vec<_>>().join(" "),

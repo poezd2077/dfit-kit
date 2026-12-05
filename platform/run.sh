@@ -4,6 +4,7 @@
 #   ./run.sh demo [N]      — отдельная база tip_demo с тестовыми данными (N инцидентов, по умолчанию 1200)
 #   ./run.sh demo-reset    — удалить демо-базу, чтобы сгенерировать её заново
 #   ./run.sh core          — только ядро, без сервисов
+#   ./run.sh ai | ai-native — официальный Ollama в Docker или локально (Linux x86_64)
 #   ./run.sh check         — состояние ядра, сервисов, копий и диска (для cron)
 #   ./run.sh e2e           — браузерные проверки входа на отдельной базе tip_e2e
 #   ./run.sh test [...]    — все тесты (на отдельной базе tip_test)
@@ -32,6 +33,7 @@ rand() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 # Ставится один раз и обновляется, когда меняется requirements.txt. Не вышло — платформа работает без сервиса.
 OSINT_PY=services/osint/.venv/bin/python
 COLLECTOR_PY=services/collector/.venv/bin/python
+OCR_PY=services/ocr/.venv/bin/python
 py_env() {
   local dir=services/$1 py=services/$1/.venv/bin/python stamp=services/$1/.venv/.requirements
   if [ -x "$py" ] && cmp -s "$dir/requirements.txt" "$stamp"; then return 0; fi
@@ -140,6 +142,11 @@ ensure_db() {  # создать базу, если её ещё нет
 }
 
 case "$mode" in
+  ai-native) python3 scripts/install_ollama_runtime.py; exit $? ;;
+  ai)
+    if prod_running; then dcp --profile ai up -d ollama; else dc --profile ai up -d ollama; fi
+    echo "Локальный движок Ollama запущен. Модели: Настройки → ИИ."
+    exit 0 ;;
   check)
     failed=0
     if ! python3 -B deploy/check_files.py; then failed=1; fi
@@ -285,7 +292,9 @@ case "$mode" in
     TIP_TEST_DATABASE_URL="$(db_url tip_test)" cargo test "$@"
     (cd deploy && python3 -B -m unittest -q test_check_files)
     (cd services/analyzer && python3 -B -m unittest -q test_analysis)
-    osint_env && (cd services/osint && .venv/bin/python -B -m unittest -q test_service test_osint_modules)
+    (cd services/llm && python3 -B -m unittest -q test_service test_management test_job_control test_embedding test_evaluation)
+    py_env ocr && (cd services/ocr && .venv/bin/python -B -m unittest -q test_ocr test_service test_faces test_images test_audio)
+    osint_env && (cd services/osint && .venv/bin/python -B -m unittest -q test_service test_osint_modules test_job_control test_public_sources)
     (cd services/collector && python3 -B -m unittest -q test_collector)
     (cd frontend && { [ -d node_modules ] || npm ci --no-fund --no-audit; } && npm run typecheck && npm test); exit $? ;;
   import-sqlite)
@@ -340,7 +349,19 @@ if [ "$mode" != "core" ]; then
   "$BIN/tip-hash-service" & pids+=($!)
   "$BIN/tip-search-service" & pids+=($!)
   "$BIN/tip-graph-service" & pids+=($!)
+  # Официальный локальный движок; существующий Ollama повторно не запускаем.
+  if [ -x data/ollama-runtime/bin/ollama ] && ! curl -sf --max-time 2 http://127.0.0.1:11434/api/version >/dev/null; then
+    OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$PWD/data/ollama-models" OLLAMA_NO_CLOUD=1 \
+      OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=8192 \
+      data/ollama-runtime/bin/ollama serve > data/ollama-runtime.log 2>&1 & pids+=($!)
+  fi
   python3 services/analyzer/service.py & pids+=($!)
+  TIP_OLLAMA_URL="${TIP_OLLAMA_URL:-http://127.0.0.1:11434}" LLM_TIMEOUT_SECONDS="${LLM_TIMEOUT_SECONDS:-120}" python3 -B services/llm/service.py & pids+=($!)
+  if py_env ocr; then
+    "$OCR_PY" -B services/ocr/service.py & pids+=($!)
+  else
+    echo "OCR Service не запущен: не удалось подготовить окружение."
+  fi
   maigret_env || echo "Maigret не установлен — проверка ников недоступна."
   # urx (hahwul/urx, MIT) — история сайтов в веб-архивах. Ставится один раз, сборка ~3 минуты.
   if ! command -v urx >/dev/null && [ ! -x "$HOME/.cargo/bin/urx" ]; then

@@ -30,6 +30,7 @@ pub(crate) fn event_ru(kind: &str, body: &str) -> String {
         "tags" => format!("Теги: {}", if body.is_empty() { "нет" } else { body }),
         "title" => format!("Название изменено: {body}"),
         "description" => "Описание изменено".into(),
+        "evidence_added" => format!("В архив добавлен материал #{body}"),
         "indicator_added" => format!("Добавлен индикатор: {body}"),
         "indicator_removed" => "Индикатор убран".into(),
         "merged_into" => format!("Влит в инцидент #{body}"),
@@ -58,8 +59,9 @@ pub(crate) async fn report_stamp(st: &AppState, user: &AuthUser) -> Result<Strin
 }
 
 pub(crate) async fn incident_report(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    user.require_staff()?;
-    let v = incident_view(&st, id).await?;
+    user.require_permission("reports.export")?;
+    let mut v = incident_view(&st, id,&user).await?;
+    restrict_incident_sections(&user,&mut v);
     let inc = &v["incident"];
     let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
     let mut facts = vec![
@@ -134,7 +136,7 @@ pub(crate) async fn incident_report(State(st): State<AppState>, user: AuthUser, 
                 widths: vec![5, 3, 8],
                 rows: matches,
             },
-            report_data::osint_section(&st.db, id).await?,
+            if user.can("osint.view") {report_data::osint_section(&st.db,id,&user).await?} else {report::Section {title:"OSINT".into(),note:"Нет разрешения на просмотр результатов OSINT.".into(),widths:vec![],rows:vec![]}},
             report::Section { title: "Лента событий".into(), note: String::new(), widths: vec![4, 3, 8], rows: timeline },
         ],
         footer: REPORT_NOTE.into(),
@@ -143,8 +145,8 @@ pub(crate) async fn incident_report(State(st): State<AppState>, user: AuthUser, 
 }
 
 pub(crate) async fn network_report(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    user.require_staff()?;
-    let analysis = analysis(&st).await?;
+    user.require_permission("reports.export")?;
+    let analysis = analysis_for(&st,&user).await?;
     let cluster = analysis
         .clusters
         .iter()

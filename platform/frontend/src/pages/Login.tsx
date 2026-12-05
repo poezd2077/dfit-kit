@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
+import BrandLogo from '../BrandLogo';
 
 export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
   const isLogin = mode === 'login';
@@ -35,7 +36,7 @@ export function LoginPage({ mode }: { mode: 'login' | 'register' }) {
 
   return (
     <div className="auth">
-      <div className="logo"><span className="mark">◆ </span>TIP</div>
+      <BrandLogo />
       <div className="sub">{t('brand.sub')}</div>
       <form className="panel" onSubmit={submit}>
         <div className="ph">{isLogin ? t('auth.login') : t('auth.register')}</div>

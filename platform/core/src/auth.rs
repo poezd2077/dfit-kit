@@ -21,6 +21,12 @@ pub struct AuthUser {
     pub(crate) email: Option<String>,
     pub(crate) role: String,
     pub(crate) token_hash: String,
+    pub(crate) permissions: BTreeSet<String>,
+    pub(crate) permissions_revision: i64,
+    pub(crate) incident_scope:RecordScope,
+    pub(crate) request_scope:RecordScope,
+    pub(crate) department_id:Option<i64>,
+    pub(crate) custom_role: Option<CustomRoleInfo>,
     pub(crate) totp_enabled: bool,
     /// Обязателен двухфакторный вход, а он не включён: доступны только профиль и включение 2FA.
     pub(crate) must_enroll_2fa: bool,
@@ -40,6 +46,8 @@ impl AuthUser {
     pub(crate) fn json(&self) -> Value {
         json!({
             "id": self.id, "username": self.username, "email": self.email, "role": self.role,
+            "incident_scope":self.incident_scope,"request_scope":self.request_scope,"department_id":self.department_id,
+            "custom_role": self.custom_role, "permissions": self.permissions, "permissions_revision": self.permissions_revision,
             "totp_enabled": self.totp_enabled, "must_enroll_2fa": self.must_enroll_2fa,
         })
     }
@@ -70,15 +78,15 @@ impl FromRequestParts<AppState> for AuthUser {
         };
         let token = token.as_str();
         let token_hash = sha256_hex(token);
-        let row: Option<(i64, String, String, Option<String>, bool)> = sqlx::query_as(&format!(
-            "SELECT u.id, u.username, u.role, u.email, u.totp_enabled FROM sessions s
-             JOIN users u ON u.id = s.user_id
+        let row: Option<(i64, String, String, Option<String>, bool, i64, sqlx::types::Json<BTreeMap<String,bool>>,Option<i64>,Option<String>,Option<i64>,Option<Vec<String>>,Option<String>,Option<String>,Option<i64>)> = sqlx::query_as(&format!(
+            "SELECT u.id, u.username, u.role, u.email, u.totp_enabled, u.permissions_revision, COALESCE(p.overrides,'{{}}'::jsonb),r.id,r.name,r.revision,r.permissions,p.incident_scope,p.request_scope,u.department_id FROM sessions s
+             JOIN users u ON u.id = s.user_id LEFT JOIN user_permission_settings p ON p.user_id=u.id LEFT JOIN custom_roles r ON r.id=u.custom_role_id
              WHERE s.token_hash = $1 AND s.expires_at > {NOW_EPOCH}"
         ))
         .bind(&token_hash)
         .fetch_optional(&state.db)
         .await?;
-        let (id, username, role, email, totp_enabled) = row.ok_or_else(ApiError::unauthorized)?;
+        let (id, username, role, email, totp_enabled, permissions_revision, sqlx::types::Json(overrides),rid,rname,rrevision,custom_permissions,inc_scope,req_scope,department_id) = row.ok_or_else(ApiError::unauthorized)?;
         let must_enroll_2fa = state.require_2fa && (role == "admin" || role == "investigator") && !totp_enabled;
         if must_enroll_2fa {
             // Пока не включён двухфакторный вход — только профиль, смена пароля, включение 2FA и выход.
@@ -98,7 +106,15 @@ impl FromRequestParts<AppState> for AuthUser {
             .bind(&token_hash)
             .execute(&state.db)
             .await;
-        Ok(AuthUser { id, username, email, role, token_hash, totp_enabled, must_enroll_2fa })
+        let mut permissions=effective_permissions_with_role(&role,&overrides,custom_permissions.as_deref());
+        let custom_role=rid.map(|id|CustomRoleInfo{id,name:rname.unwrap_or_default(),revision:rrevision.unwrap_or(0)});
+        let incident_scope=if role=="admin" {RecordScope::All}else{RecordScope::parse(inc_scope.as_deref(),RecordScope::All)?};
+        let request_scope=if role=="admin" {RecordScope::All}else if role=="user" {RecordScope::Own}else{RecordScope::parse(req_scope.as_deref(),RecordScope::All)?};
+        limit_scope_permissions(&mut permissions,incident_scope,request_scope);
+        let user=AuthUser { id, username, email, role, token_hash, totp_enabled, must_enroll_2fa, permissions, permissions_revision, custom_role,incident_scope,request_scope,department_id };
+        user.enforce_route(parts.method.as_str(),parts.uri.path())?;
+        user.authorize_records(state,parts.uri.path()).await?;
+        Ok(user)
     }
 }
 
@@ -484,7 +500,7 @@ pub(crate) async fn logout(State(st): State<AppState>, user: AuthUser) -> ApiRes
 
 /// Какая версия платформы запущена (коммит из репозитория) — для администратора.
 pub(crate) async fn version(user: AuthUser) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("services.view")?;
     let v = std::env::var("TIP_VERSION").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "dev".into());
     ok(json!({ "success": true, "version": v }))
 }

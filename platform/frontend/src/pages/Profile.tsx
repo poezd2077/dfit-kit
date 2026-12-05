@@ -148,7 +148,7 @@ export function ProfilePage() {
   if (!user) return null;
   return (
     <div>
-      <PageHead title={t('sec.profile')} extra={<span className="dim mono">{user.username} · {user.email ?? '—'} · {t('role.' + user.role)}</span>} />
+      <PageHead title={t('sec.profile')} extra={<span className="dim mono">{user.username} · {user.email ?? '—'} · {user.custom_role?.name ?? t('role.' + user.role)}</span>} />
       {user.must_enroll_2fa && <p className="banner warn">{t('sess.mustEnroll')}</p>}
       <div className="grid g2">
         <PasswordForm />

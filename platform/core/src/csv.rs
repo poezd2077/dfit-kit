@@ -64,15 +64,15 @@ pub(crate) fn file_response(content_type: &'static str, name: &str, body: Vec<u8
 }
 
 pub(crate) async fn export_incidents(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("reports.export")?;
     type Row = (i64, String, String, String, String, Option<String>, Option<String>, Vec<String>, String, String, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT i.id, i.title, i.description, i.status, i.priority, au.username, to_char(i.due_date, 'YYYY-MM-DD'),
                 i.tags, {created}, u.username,
                 (SELECT string_agg(x.type || ':' || x.value, '; ' ORDER BY x.id) FROM indicators x WHERE x.incident_id = i.id)
          FROM incidents i JOIN users u ON u.id = i.created_by
-         LEFT JOIN users au ON au.id = i.assignee_id ORDER BY i.id",
-        created = ts("i.created_at")
+         LEFT JOIN users au ON au.id = i.assignee_id WHERE {scope} ORDER BY i.id",
+        scope=user.incident_filter("i"),created = ts("i.created_at")
     ))
     .fetch_all(&st.db)
     .await?;
@@ -96,7 +96,8 @@ pub(crate) async fn export_incidents(State(st): State<AppState>, user: AuthUser)
 /// («phone:+7…; domain:site.kz»), priority, tags («банк; звонок»). Строка с ошибкой
 /// пропускается, остальные загружаются.
 pub(crate) async fn import_incidents(State(st): State<AppState>, user: AuthUser, body: String) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("incidents.import")?;
+    user.creation_ready(false)?;
     let rows = parse_csv(&body);
     let Some(head) = rows.first() else {
         return Err(ApiError::bad("Файл пуст"));
@@ -145,13 +146,13 @@ pub(crate) async fn import_incidents(State(st): State<AppState>, user: AuthUser,
         let hashes = hash_indicators(&st, &items).await;
         let mut tx = st.db.begin().await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO incidents (title, description, created_by, priority, tags) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO incidents (title, description, created_by, priority, tags,department_id,assignee_id) VALUES ($1, $2, $3, $4, $5,$6,$7) RETURNING id",
         )
         .bind(&title)
         .bind(cell(row, c_descr))
         .bind(user.id)
         .bind(&priority)
-        .bind(&tags)
+        .bind(&tags).bind(user.department_id).bind(user.new_assignee(false))
         .fetch_one(&mut *tx)
         .await?;
         for ((kind, value), hash) in items.iter().zip(&hashes) {

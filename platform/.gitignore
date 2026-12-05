@@ -12,3 +12,9 @@ backups/
 services/osint/local_data/
 frontend/test-results/
 frontend/playwright-report/
+
+# Кеш шрифтов нативных PDF/OCR-инструментов
+/var/cache/fontconfig/
+
+# Локальные файлы модели речи
+data/audio-model/

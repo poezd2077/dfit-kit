@@ -13,7 +13,7 @@ fn findings_rows(rows: &mut Vec<Vec<String>>, indicator: &str, raw: &str, at: &s
     }
 }
 
-pub(crate) async fn osint_section(db: &PgPool, incident: i64) -> Result<report::Section, ApiError> {
+pub(crate) async fn osint_section(db: &PgPool, incident: i64,user:&AuthUser) -> Result<report::Section, ApiError> {
     let mut rows = vec![vec!["Индикатор и сведения".into(), "Источник".into(), "Ссылка".into(), "Дата проверки / кто".into()]];
     // Для URL история лежит под доменом, как и при вызове osint_target.
     let indicators: Vec<(String, String)> = sqlx::query_as("SELECT DISTINCT type, value FROM indicators WHERE incident_id = $1 ORDER BY type, value")
@@ -43,9 +43,9 @@ pub(crate) async fn osint_section(db: &PgPool, incident: i64) -> Result<report::
     let values: Vec<String> = indicators.iter().map(|(_, v)| v.clone()).collect();
     let hosts: Vec<String> = indicators.iter().filter_map(|(k, v)| host_of(k, v)).collect();
     let collected: Vec<(String, String, String, Option<String>, String, Option<String>, String)> = sqlx::query_as(&format!(
-        "SELECT f.type, f.value, f.source, f.source_url, {}, u.username, f.context FROM findings f
+        "SELECT f.type, f.value, f.source, f.source_url, {at}, u.username, f.context FROM findings f
          LEFT JOIN users u ON u.id = f.reviewed_by
-         WHERE f.incident_id = $1 OR f.value = ANY($2) OR f.host = ANY($3) ORDER BY f.id", ts("COALESCE(f.reviewed_at, f.last_seen)")))
+         WHERE (f.incident_id = $1 OR f.value = ANY($2) OR f.host = ANY($3)) AND {scope} ORDER BY f.id",scope=if user.can("findings.view"){user.finding_filter("f")}else{"FALSE".into()}, at=ts("COALESCE(f.reviewed_at, f.last_seen)")))
         .bind(incident).bind(&values).bind(&hosts).fetch_all(db).await?;
     for (kind, value, source, url, at, who, context) in collected {
         rows.push(vec![format!("{kind}: {value}\n{context}"), source, url.unwrap_or_default(), format!("{at} UTC\n{}", who.unwrap_or_else(|| "Collector, не проверено следователем".into()))]);

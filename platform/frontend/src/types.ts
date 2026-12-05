@@ -1,11 +1,13 @@
 // Ответы API ядра. Пока описаны вручную; позже их будет генерировать OpenAPI.
 export type Role = 'admin' | 'investigator' | 'user';
-export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'username' | 'name' | 'other';
+export type IndicatorType = 'phone' | 'domain' | 'url' | 'email' | 'username' | 'name' | 'card' | 'iban' | 'bitcoin' | 'ethereum' | 'tron' | 'other';
 export type IncidentStatus = 'open' | 'closed';
 export type RequestStatus = 'pending' | 'accepted' | 'rejected';
 export type ServiceStatus = 'up' | 'down' | 'unknown';
 
-export interface User { id: number; username: string; email: string | null; role: Role; created_at?: string; totp_enabled?: boolean; must_enroll_2fa?: boolean }
+export interface CustomRole { id:number; name:string; base_role:'user' | 'investigator'; permissions:string[]; revision:number; members:number }
+export type RecordScope = 'own'|'assigned'|'department'|'all';
+export interface User { incident_scope?:RecordScope; request_scope?:RecordScope; department_id?:number|null; custom_role?: {id:number; name:string; revision:number} | null; permissions?: string[]; permissions_revision?: number; id: number; username: string; email: string | null; role: Role; created_at?: string; totp_enabled?: boolean; must_enroll_2fa?: boolean }
 export interface SessionRow { id: string; current: boolean; created_at: string; last_seen: string; user_agent: string; address: string }
 export type Priority = 'low' | 'normal' | 'high' | 'critical';
 export interface IncidentRow {
@@ -13,7 +15,7 @@ export interface IncidentRow {
   indicator_count: number; match_count: number;
   priority: Priority; assignee: string | null; due_date: string | null; tags: string[]; merged_into: number | null;
 }
-export interface Incident {
+export interface Incident { assignee_id?:number|null;department_id?:number|null;
   id: number; title: string; description: string; status: IncidentStatus;
   created_at: string; created_by: string; request_id: number | null;
   priority: Priority; assignee: { id: number; username: string } | null;
@@ -46,7 +48,7 @@ export interface Enrichment {
   fetched_at: string; fetched_by: string | null;
 }
 export interface CaseInput { title: string; description: string; indicators: IndicatorInput[] }
-export interface RequestRow {
+export interface RequestRow { department_id?:number|null; assignee_id?:number|null; assignee?:string|null; restricted?:boolean;
   id: number; title: string; description: string; indicators: IndicatorInput[]; status: RequestStatus;
   created_at: string; author: string; reviewer: string | null; reviewed_at: string | null;
   incident_id: number | null; comment: string;
@@ -74,12 +76,13 @@ export interface IndicatorPage {
   related: { type: IndicatorType; value: string; incidents: number }[];
 }
 export interface GraphNode {
+  created_at?: string;
   id: string; kind: 'incident' | 'indicator'; label: string;
   ref?: number; status?: IncidentStatus; type?: IndicatorType; degree?: number;
   /** Номер сети, в которую входит инцидент. */
   network?: number | null;
 }
-export interface GraphEdge { source: string; target: string }
+export interface GraphEdge { source: string; target: string; observed_at?: string; time_estimated?: boolean }
 export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; truncated?: boolean; networks_source?: AnalysisSource }
 
 export type AnalysisSource = 'graph-service' | 'core';
@@ -105,6 +108,7 @@ export interface OsintFinding {
   source?: string | null; url?: string | null; evidence?: string | null; observed_at?: string | null;
 }
 export interface OsintRun {
+  coverage?: OsintFinding[];
   findings: OsintFinding[]; limitations: string[]; errors: string[];
   ran: string[]; skipped: { module: string; reason: string }[]; hidden_ephemeral: number;
 }

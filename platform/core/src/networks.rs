@@ -23,6 +23,14 @@ pub(crate) async fn load_edges(db: &PgPool) -> Result<Vec<(i64, String, String)>
         .await?)
 }
 
+pub(crate) async fn scoped_edges(st:&AppState,user:&AuthUser)->Result<Vec<(i64,String,String)>,ApiError> {
+    Ok(sqlx::query_as(&format!("SELECT x.incident_id,x.type,x.value FROM indicators x WHERE {} ORDER BY x.id DESC LIMIT $1",user.indicator_filter("x")))
+        .bind(MAX_NETWORK_EDGES).fetch_all(&st.db).await?)
+}
+pub(crate) async fn analysis_for(st:&AppState,user:&AuthUser)->Result<Arc<Analysis>,ApiError> {
+    if user.incident_scope==RecordScope::All {analysis(st).await}else{Ok(Arc::new(components(&scoped_edges(st,user).await?)))}
+}
+
 pub(crate) fn edges_json(edges: &[(i64, String, String)]) -> Vec<Value> {
     edges.iter().map(|(i, k, v)| json!({ "incident_id": i, "type": k, "value": v })).collect()
 }
@@ -144,9 +152,9 @@ pub(crate) fn common_title(titles: &[&str]) -> String {
 }
 
 pub(crate) async fn list_networks(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    user.require_staff()?;
-    let analysis = analysis(&st).await?;
-    let rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT id, title, status FROM incidents").fetch_all(&st.db).await?;
+    user.require_permission("networks.view")?;
+    let analysis = analysis_for(&st,&user).await?;
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!("SELECT i.id,i.title,i.status FROM incidents i WHERE {}",user.incident_filter("i"))).fetch_all(&st.db).await?;
     let info: HashMap<i64, (String, String)> = rows.into_iter().map(|(id, t, s)| (id, (t, s))).collect();
     let networks: Vec<Value> = analysis
         .clusters
@@ -176,8 +184,8 @@ pub(crate) async fn list_networks(State(st): State<AppState>, user: AuthUser) ->
 }
 
 pub(crate) async fn get_network(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    user.require_staff()?;
-    let analysis = analysis(&st).await?;
+    user.require_permission("networks.view")?;
+    let analysis = analysis_for(&st,&user).await?;
     let cluster = analysis
         .clusters
         .iter()
@@ -263,8 +271,8 @@ pub(crate) struct PathQ {
 
 /// Кратчайшая цепочка между двумя узлами: через какие индикаторы связаны два инцидента.
 pub(crate) async fn find_path(State(st): State<AppState>, user: AuthUser, Query(p): Query<PathQ>) -> ApiResult {
-    user.require_staff()?;
-    let edges = load_edges(&st.db).await?;
+    user.require_permission("networks.view")?;
+    let edges = scoped_edges(&st,&user).await?;
     let known = |id: &str| edges.iter().any(|(i, k, v)| format!("i:{i}") == id || format!("x:{k}:{v}") == id);
     if !known(&p.from) || !known(&p.to) {
         return Err(ApiError::not_found("Узел графа"));
@@ -280,6 +288,7 @@ pub(crate) async fn find_path(State(st): State<AppState>, user: AuthUser, Query(
     let Some(path) = path else {
         return ok(json!({ "success": true, "path": null, "source": source }));
     };
+    if path.iter().any(|node|!known(node)) {return Err(ApiError::new(StatusCode::BAD_GATEWAY,"invalid_path","Путь содержит недоступные узлы"));}
     let ids: Vec<i64> = path.iter().filter_map(|n| n.strip_prefix("i:")?.parse().ok()).collect();
     let rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT id, title, status FROM incidents WHERE id = ANY($1)")
         .bind(&ids)

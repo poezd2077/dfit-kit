@@ -8,7 +8,11 @@ import re
 
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+", re.I)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.U)
-CARD_RE = re.compile(r"(?<!\d)(?:\d[ \-]?){15}\d(?!\d)")
+CARD_RE = re.compile(r"(?<![\w+])(?:[0-9][ \u00a0\u202f\-]?){12,18}[0-9](?![ \u00a0\u202f\-]?[0-9]|\w)")
+IBAN_RE = re.compile(r"(?<!\w)KZ[0-9]{2}(?:[ \u00a0\u202f]?[A-Z0-9]){16}(?!\w)", re.I)
+BITCOIN_RE = re.compile(r"(?<!\w)(?:bc1[ac-hj-np-z02-9]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})(?!\w)", re.I)
+ETHEREUM_RE = re.compile(r"(?<!\w)0x[0-9a-f]{40}(?!\w)", re.I)
+TRON_RE = re.compile(r"(?<!\w)T[1-9A-HJ-NP-Za-km-z]{33}(?!\w)")
 PHONE_RE = re.compile(r"(?<![\d+])(?:\+7|8|7)[\s\-(]*\d{3}[\s\-)]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
 # Номера других стран — только с «+» и кодом страны: +998 90 123 45 67, +1 (415) 555-2671.
 INTL_PHONE_RE = re.compile(r"(?<![\w+])\+(?!7)[1-9][\d\s\-()]{6,20}\d(?!\d)")
@@ -50,13 +54,14 @@ def luhn(digits):
 def extract(text):
     """Находит в тексте телефоны, ссылки, домены, почту, ники и карты.
 
-    Номер карты целиком наружу не отдаётся: только первые и последние четыре цифры.
+    Полные реквизиты нужны для точных связей. Ядро проверяет и нормализует
+    кандидаты; обычному пользователю значения из базы возвращаются маскированными.
     """
     found = []
     seen = set()
 
     def add(kind, value, what):
-        key = (kind, value.lower())
+        key = (kind, value if kind in ("bitcoin", "ethereum", "tron") else value.lower())
         if value and key not in seen:
             seen.add(key)
             found.append({"type": kind, "value": value, "what": what})
@@ -68,12 +73,30 @@ def extract(text):
     for m in EMAIL_RE.finditer(rest):
         add("email", m.group().rstrip(".").lower(), "почта")
     rest = EMAIL_RE.sub(" ", rest)
-    # Карты раньше телефонов: 16 цифр иначе распадутся на «номера».
+    # Реквизиты убираем до телефонов; контрольные суммы криптоадресов проверяет ядро.
+    for pattern, kind, what in [(IBAN_RE, 'iban', 'IBAN Казахстана'), (BITCOIN_RE, 'bitcoin', 'адрес Bitcoin'),
+                                (ETHEREUM_RE, 'ethereum', 'адрес Ethereum'), (TRON_RE, 'tron', 'адрес TRON')]:
+        for m in pattern.finditer(rest):
+            value = m.group()
+            if kind == 'iban':
+                value = re.sub(r"\s", "", value).upper()
+                if not value[4:7].isdigit() or not 2 <= int(value[2:4]) <= 98:
+                    continue
+                rearranged = value[4:] + value[:4]
+                digits = ''.join(c if c.isdigit() else str(ord(c) - ord('A') + 10) for c in rearranged)
+                if int(digits) % 97 != 1:
+                    continue
+            add(kind, value, what)
+        rest = pattern.sub(' ', rest)
+    # Явный международный телефон с «+» не должен стать картой из-за длинного номера.
+    protected = [m.span() for m in INTL_PHONE_RE.finditer(rest)]
+    def is_phone(match):
+        return any(match.start() < end and match.end() > start for start, end in protected)
     for m in CARD_RE.finditer(rest):
         digits = re.sub(r"\D", "", m.group())
-        if luhn(digits):
-            add("other", "карта %s **** %s" % (digits[:4], digits[-4:]), "банковская карта")
-    rest = CARD_RE.sub(" ", rest)
+        if not is_phone(m) and not digits.startswith('0') and len(set(digits)) > 1 and luhn(digits):
+            add('card', digits, 'банковская карта')
+    rest = CARD_RE.sub(lambda m: m.group() if is_phone(m) else ' ', rest)
     for m in PHONE_RE.finditer(rest):
         digits = re.sub(r"\D", "", m.group())
         add("phone", "+7" + digits[-10:], "телефон")

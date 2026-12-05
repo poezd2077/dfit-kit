@@ -1,8 +1,9 @@
 import type { GraphData, IndicatorType, Role } from './types';
 
-export const INDICATOR_TYPES: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'username', 'name', 'other'];
+export const INDICATOR_TYPES: IndicatorType[] = ['phone', 'domain', 'url', 'email', 'username', 'name', 'card', 'iban', 'bitcoin', 'ethereum', 'tron', 'other'];
+export const FINANCIAL_TYPES: IndicatorType[] = ['card', 'iban', 'bitcoin', 'ethereum', 'tron'];
 export const TYPE_COLORS: Record<IndicatorType, string> = {
-  phone: '#3fd69b', domain: '#8fb4ff', url: '#c69bff', email: '#f0b24a', username: '#5fd0e0', name: '#f08a9a', other: '#9a9aa2',
+  phone: '#3fd69b', domain: '#8fb4ff', url: '#c69bff', email: '#f0b24a', username: '#5fd0e0', name: '#f08a9a', card: '#f9d84a', iban: '#8fdf8a', bitcoin: '#ff9c52', ethereum: '#a999ff', tron: '#ff655e', other: '#9a9aa2',
 };
 
 export const incidentPath = (id: number) => `/incidents/${id}`;

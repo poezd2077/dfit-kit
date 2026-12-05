@@ -42,7 +42,9 @@ pub(crate) async fn collector_config(db: &PgPool) -> Result<CollectorConfig, Api
 /// Внутреннее API: что собирать — сервис спрашивает раз в минуту.
 pub(crate) async fn internal_collector_config(State(st): State<AppState>, headers: HeaderMap) -> ApiResult {
     require_service(&st, &headers)?;
-    ok(serde_json::to_value(collector_config(&st.db).await?).unwrap_or_default())
+    let mut config=collector_config(&st.db).await?;
+    if service_accepts(&st,"collector-service").await.is_err(){config.feeds_enabled=false;config.ct_enabled=false;config.dnstwist_enabled=false;config.telegram_enabled=false;}
+    ok(serde_json::to_value(config).unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -71,6 +73,7 @@ pub(crate) struct FindingsIn {
 /// но не меняет решение следователя.
 pub(crate) async fn internal_findings(State(st): State<AppState>, headers: HeaderMap, ApiJson(p): ApiJson<FindingsIn>) -> ApiResult {
     require_service(&st, &headers)?;
+    service_accepts(&st,"collector-service").await?;
     if p.items.len() > 500 {
         return Err(ApiError::bad("Не больше 500 находок за раз"));
     }
@@ -117,7 +120,6 @@ pub(crate) async fn internal_findings(State(st): State<AppState>, headers: Heade
 }
 
 /// Есть ли индикатор находки в базе (по значению или по сайту).
-pub(crate) const FINDING_KNOWN: &str = "EXISTS (SELECT 1 FROM indicators x WHERE x.value = f.value OR (f.host IS NOT NULL AND x.type = 'domain' AND x.value = f.host))";
 
 #[derive(Deserialize)]
 pub(crate) struct FindingsQ {
@@ -134,7 +136,7 @@ pub(crate) struct FindingsQ {
 }
 
 pub(crate) async fn list_findings(State(st): State<AppState>, user: AuthUser, Query(q): Query<FindingsQ>) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("findings.view")?;
     let status = q.status.unwrap_or_else(|| "new".into());
     if !["new", "accepted", "rejected"].contains(&status.as_str()) {
         return Err(ApiError::bad("Статус: new, accepted или rejected"));
@@ -143,8 +145,10 @@ pub(crate) async fn list_findings(State(st): State<AppState>, user: AuthUser, Qu
     let offset = q.offset.unwrap_or(0).max(0);
     // Источник задаётся префиксом: «telegram» — все каналы, «feed» — все фиды.
     let source = q.source.filter(|s| !s.is_empty());
+    let finding_scope=user.finding_filter("f");
+    let finding_known=format!("EXISTS(SELECT 1 FROM indicators x WHERE (x.value=f.value OR (f.host IS NOT NULL AND x.type='domain' AND x.value=f.host)) AND {})",user.indicator_filter("x"));
     let filter = format!(
-        "f.status = $1 AND ($2::text IS NULL OR f.source = $2 OR f.source LIKE $2 || ':%') AND ($3::bool IS NULL OR {FINDING_KNOWN} = $3)"
+        "{finding_scope} AND f.status = $1 AND ($2::text IS NULL OR f.source = $2 OR f.source LIKE $2 || ':%') AND ($3::bool IS NULL OR {finding_known} = $3)"
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM findings f WHERE {filter}"))
         .bind(&status)
@@ -155,9 +159,9 @@ pub(crate) async fn list_findings(State(st): State<AppState>, user: AuthUser, Qu
     type Row = (i64, String, String, String, Option<String>, String, Option<String>, String, String, i32, Option<i64>, Option<String>, String, bool);
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT f.id, f.source, f.type, f.value, f.matched, f.context, f.source_url, {first}, {last}, f.seen,
-                f.incident_id, u.username, f.comment, {FINDING_KNOWN}
+                f.incident_id, u.username, f.comment, {finding_known}
          FROM findings f LEFT JOIN users u ON u.id = f.reviewed_by
-         WHERE {filter} ORDER BY {FINDING_KNOWN} DESC, f.last_seen DESC, f.id DESC LIMIT {limit} OFFSET {offset}",
+         WHERE {filter} ORDER BY {finding_known} DESC, f.last_seen DESC, f.id DESC LIMIT {limit} OFFSET {offset}",
         first = ts("f.first_seen"),
         last = ts("f.last_seen")
     ))
@@ -166,9 +170,9 @@ pub(crate) async fn list_findings(State(st): State<AppState>, user: AuthUser, Qu
     .bind(q.known)
     .fetch_all(&st.db)
     .await?;
-    let counts: Vec<(String, i64)> = sqlx::query_as("SELECT status, COUNT(*) FROM findings GROUP BY status").fetch_all(&st.db).await?;
-    let sources: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT split_part(source, ':', 1), COUNT(*) FROM findings WHERE status = $1 GROUP BY 1 ORDER BY 2 DESC",
+    let counts: Vec<(String, i64)> = sqlx::query_as(&format!("SELECT status,COUNT(*) FROM findings f WHERE {finding_scope} GROUP BY status")).fetch_all(&st.db).await?;
+    let sources: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT split_part(source, ':', 1), COUNT(*) FROM findings f WHERE status = $1 AND {finding_scope} GROUP BY 1 ORDER BY 2 DESC")
     )
     .bind(&status)
     .fetch_all(&st.db)
@@ -204,7 +208,9 @@ pub(crate) async fn accept_finding(
     Path(id): Path<i64>,
     ApiJson(a): ApiJson<AcceptFindingIn>,
 ) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("findings.accept")?;
+    let allowed:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM findings f WHERE f.id=$1 AND {})",user.finding_filter("f"))).bind(id).fetch_one(&st.db).await?;
+    if !allowed{return Err(ApiError::not_found("Находка"));}
     let row: Option<(String, String, String, String, Option<String>, String)> =
         sqlx::query_as("SELECT source, type, value, context, source_url, status FROM findings WHERE id = $1")
             .bind(id)
@@ -231,21 +237,23 @@ pub(crate) async fn accept_finding(
     };
     let incident_id = match a.incident_id {
         Some(inc) => {
+            user.check_incident(&st,inc).await?;
             incident_exists(&mut tx, inc).await?;
             insert_indicator(&mut tx, inc, &kind, &value, &hashes[0]).await?;
             event(&mut tx, inc, Some(user.id), "indicator_added", &format!("{value} — из находки #{id}. {origin}")).await?;
             inc
         }
         None => {
+            user.creation_ready(false)?;
             let title = a.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Находка: {value}"));
             if title.chars().count() > 200 {
                 return Err(ApiError::bad("Название: до 200 символов"));
             }
             let description = format!("{context}\n\n{origin}").trim().to_string();
-            let inc: i64 = sqlx::query_scalar("INSERT INTO incidents (title, description, created_by) VALUES ($1, $2, $3) RETURNING id")
+            let inc: i64 = sqlx::query_scalar("INSERT INTO incidents (title, description, created_by,department_id,assignee_id) VALUES ($1, $2, $3,$4,$5) RETURNING id")
                 .bind(&title)
                 .bind(&description)
-                .bind(user.id)
+                .bind(user.id).bind(user.department_id).bind(user.new_assignee(false))
                 .fetch_one(&mut *tx)
                 .await?;
             insert_indicator(&mut tx, inc, &kind, &value, &hashes[0]).await?;
@@ -268,10 +276,12 @@ pub(crate) struct RejectFindingsIn {
 
 /// Отклонить одну или несколько находок (ложное совпадение, не мошенничество).
 pub(crate) async fn reject_findings(State(st): State<AppState>, user: AuthUser, ApiJson(r): ApiJson<RejectFindingsIn>) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("findings.reject")?;
     if r.ids.is_empty() || r.ids.len() > 500 {
         return Err(ApiError::bad("Нужно от 1 до 500 находок"));
     }
+    let visible:i64=sqlx::query_scalar(&format!("SELECT count(*) FROM findings f WHERE f.id=ANY($1) AND {}",user.finding_filter("f"))).bind(&r.ids).fetch_one(&st.db).await?;
+    if visible!=r.ids.iter().collect::<std::collections::HashSet<_>>().len() as i64 {return Err(ApiError::not_found("Находка"));}
     let comment: String = r.comment.trim().chars().take(500).collect();
     let mut tx = st.db.begin().await?;
     let n = sqlx::query(
@@ -290,7 +300,7 @@ pub(crate) async fn reject_findings(State(st): State<AppState>, user: AuthUser, 
 }
 
 pub(crate) async fn get_collector_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("collector.view")?;
     let cfg = collector_config(&st.db).await?;
     let health = match service_url(&st, "collector-service").await {
         Some(u) => match st.http.get(format!("{u}/api/v1/health")).timeout(Duration::from_secs(3)).send().await {
@@ -303,7 +313,7 @@ pub(crate) async fn get_collector_settings(State(st): State<AppState>, user: Aut
 }
 
 pub(crate) async fn set_collector_settings(State(st): State<AppState>, user: AuthUser, ApiJson(mut c): ApiJson<CollectorConfig>) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("collector.manage")?;
     let clean = |xs: Vec<String>, max: usize| -> Vec<String> {
         let mut out: Vec<String> = xs.into_iter().map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty() && x.len() <= 100).collect();
         out.dedup();
@@ -337,7 +347,7 @@ pub(crate) struct CollectorRunIn {
 
 /// Запустить сбор сейчас, не дожидаясь расписания.
 pub(crate) async fn run_collector(State(st): State<AppState>, user: AuthUser, ApiJson(r): ApiJson<CollectorRunIn>) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("collector.manage")?;
     if !["feeds", "dnstwist", "telegram"].contains(&r.source.as_str()) {
         return Err(ApiError::bad("Источник: feeds, dnstwist или telegram"));
     }
@@ -350,11 +360,11 @@ pub(crate) async fn run_collector(State(st): State<AppState>, user: AuthUser, Ap
 }
 
 /// Где индикатор встречался в открытых источниках — для страницы индикатора.
-pub(crate) async fn sightings(db: &PgPool, value: &str, host: Option<&str>) -> Result<Vec<Value>, ApiError> {
+pub(crate) async fn sightings(db: &PgPool, value: &str, host: Option<&str>,user:&AuthUser) -> Result<Vec<Value>, ApiError> {
     let rows: Vec<(i64, String, String, Option<String>, String, String, i32)> = sqlx::query_as(&format!(
-        "SELECT id, source, context, source_url, status, {last}, seen FROM findings
-         WHERE value = $1 OR ($2::text IS NOT NULL AND host = $2) ORDER BY last_seen DESC LIMIT 20",
-        last = ts("last_seen")
+        "SELECT id, source, context, source_url, status, {last}, seen FROM findings f
+         WHERE (value = $1 OR ($2::text IS NOT NULL AND host = $2)) AND {scope} ORDER BY last_seen DESC LIMIT 20",
+        scope=user.finding_filter("f"),last = ts("last_seen")
     ))
     .bind(value)
     .bind(host)

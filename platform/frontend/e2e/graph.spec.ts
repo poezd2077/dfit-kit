@@ -96,7 +96,7 @@ test('страница сети, повторные переключения и 
     await expect.poll(contexts).toEqual({ created: 2 * (i + 1), released: 2 * (i + 1) });
   }
   await page.getByRole('button', { name: '3D', exact: true }).click();
-  await page.getByRole('link', { name: 'весь граф →' }).click();
+  await page.getByRole('link', { name: 'Открыть временную шкалу →' }).click();
   await expect(page.getByRole('button', { name: '3D', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(errors).toEqual([]);
 });

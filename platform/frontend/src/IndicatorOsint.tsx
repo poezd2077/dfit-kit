@@ -30,9 +30,11 @@ export function ExtraFindings({ findings }: { findings: OsintFinding[] | undefin
   const local = (findings ?? []).filter((f) => f.module === 'local.files');
   const archive = (findings ?? []).filter((f) => f.module === 'archive.urx');
   const web = (findings ?? []).filter((f) => f.module === 'web.cascade' || f.module === 'web.social');
-  if (!local.length && !web.length && !archive.length) return null;
+  const publicApi=(findings??[]).filter(f=>f.module==='public.apis');
+  if (!local.length && !web.length && !archive.length && !publicApi.length) return null;
   return (
     <>
+      {!!publicApi.length&&<><h3 className="sub">{t('agentTools.publicSources')}</h3><ul className="mentions">{publicApi.map((f,i)=>{const v=(f.value??{}) as Record<string,unknown>;const records=Array.isArray(v.records)?v.records as {data?:string}[]:[];const text=f.attribute==='dns.public'?records.map(r=>r.data).filter(Boolean).join(' · ')||t('osint.none'):f.attribute==='archive.public'?String(v.timestamp??''):f.attribute==='profile.public'?[v.username,v.name,v.bio].filter(Boolean).join(' · '):[v.title,v.snippet].filter(Boolean).join(' · ');const href=safeUrl(f.url);return <li key={i}>{href?<a href={href} target="_blank" rel="noopener noreferrer nofollow">{f.source}</a>:<strong>{f.source}</strong>}<div className="pre wrap">{text}</div><p className="note">{f.evidence} · {f.observed_at}</p></li>;})}</ul></>}
       {archive.length > 0 && (
         <>
           <h3 className="sub">{t('osint.archive')} · {archive.length}</h3>
@@ -90,9 +92,9 @@ export function IndicatorOsintPanel({ type, value, osint, canCheck }: { type: In
   const valid = pick(off?.findings, 'phone.valid');
   const kind = pick(off?.findings, 'phone.number_type');
   const carrier = pick(off?.findings, 'phone.allocated_carrier');
-  const mentions = (men?.findings ?? []).filter((f) => f.attribute.startsWith('mention.') && !f.attribute.endsWith('_scope'));
+  const mentions = (men?.findings ?? []).filter((f) => f.module!=='public.apis' && f.attribute.startsWith('mention.') && !f.attribute.endsWith('_scope'));
   // Поисковик не вернул ничего ни на один запрос — «не найдено» тогда ничего не значит.
-  const scope = men?.findings.find((f) => f.attribute.endsWith('_search_scope') && !f.attribute.includes('telegram'))?.value as
+  const scope = [...(men?.coverage??[]),...(men?.findings??[])].find((f) => f.attribute.endsWith('_search_scope') && !f.attribute.includes('telegram'))?.value as
     { queries_planned?: number; queries_with_results?: number; queries_failed?: number } | undefined;
   // Сайт и ссылка: только история в веб-архивах (urx), без «упоминаний».
   const site = type === 'domain' || type === 'url';

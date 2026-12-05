@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Инструменты проверки PDF
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus tesseract-ocr-kaz util-linux
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,11 +45,19 @@ jobs:
       - name: Analyzer на Python
         working-directory: services/analyzer
         run: python3 -B -m unittest -q test_analysis
+      - name: LLM Service
+        working-directory: services/llm
+        run: python3 -B -m unittest -q test_service test_management test_job_control test_embedding test_evaluation
+      - name: OCR Service
+        working-directory: services/ocr
+        run: |
+          python3 -m pip install -q -r requirements.txt
+          python3 -B -m unittest -q test_ocr test_service test_faces test_images test_audio
       - name: OSINT Service на Python
         working-directory: services/osint
         run: |
           python3 -m pip install -q -r requirements.txt
-          python3 -B -m unittest -q test_service test_osint_modules
+          python3 -B -m unittest -q test_service test_osint_modules test_job_control
       - name: Collector Service на Python
         working-directory: services/collector
         run: |

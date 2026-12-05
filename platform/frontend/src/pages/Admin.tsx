@@ -1,72 +1,34 @@
-import { useState, type FormEvent } from 'react';
+import ModelEvaluation from '../ModelEvaluation';
+import SemanticSettings from '../SemanticSettings';
+import { can } from '../permissions';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { get, patch, post, put } from '../api';
+import AiModelSettings from '../AiModelSettings';
+import UserPermissions from '../UserPermissions';
+import RoleManager from '../RoleManager';
+import Departments, {UserDepartment} from '../Departments';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
-import type { AuditCheck, AuditEntry, CollectorConfig, CollectorSettings, OsintSettings, Role, Service, User } from '../types';
-import { Dash, Empty, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
+import type { AuditCheck, AuditEntry, CollectorConfig, CollectorSettings, CustomRole, OsintSettings, Role, User } from '../types';
+import { Dash, ErrorPanel, Loading, PageHead, Panel, ServiceTag, Table } from '../ui';
 
 const ROLES: Role[] = ['admin', 'investigator', 'user'];
 
-export function ServicesPage() {
-  const { t } = useTranslation();
-  const toast = useToast();
-  const qc = useQueryClient();
-  const { data, error } = useQuery({ queryKey: ['services'], queryFn: () => get<{ services: Service[] }>('/services'), refetchInterval: 10_000 });
-  const version = useQuery({ queryKey: ['version'], queryFn: () => get<{ version: string }>('/version') });
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
-  if (error) return <ErrorPanel error={error} />;
-  if (!data) return <Loading />;
-  const add = async (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      await post('/services', { name, url });
-      setName(''); setUrl('');
-      await qc.invalidateQueries();
-    } catch (err) { toast.error(err); }
-  };
-  return (
-    <div>
-      <PageHead title={t('svcs.title')} extra={version.data && <span className="dim mono">{t('svcs.version', { v: version.data.version })}</span>} />
-      <div className="grid">
-        <Panel title={t('svcs.list')}>
-          {data.services.length ? (
-            <Table heads={[t('svcs.service'), t('svcs.address'), 'API', t('common.state'), t('svcs.registered')]}>
-              {data.services.map((s) => (
-                <tr key={s.id}>
-                  <td><span className={'dot ' + s.status} />{s.name}</td>
-                  <td className="mono">{s.url}</td>
-                  <td className="mono dim">{s.api_version}</td>
-                  <td><ServiceTag status={s.status} /></td>
-                  <td className="mono dim">{s.registered_at}</td>
-                </tr>
-              ))}
-            </Table>
-          ) : <Empty>{t('svcs.empty')}</Empty>}
-        </Panel>
-        <p className="note">{t('svcs.note')}</p>
-        <OsintSettingsPanel />
-        <CollectorPanel />
-        <Panel title={t('svcs.manual')} flush={false}>
-          <form onSubmit={add}>
-            <div className="row">
-              <div><label htmlFor="sn">{t('svcs.name')}</label><input id="sn" placeholder="graph-service" required value={name} onChange={(e) => setName(e.target.value)} /></div>
-              <div><label htmlFor="su">{t('svcs.address')}</label><input id="su" placeholder="http://127.0.0.1:8103" required value={url} onChange={(e) => setUrl(e.target.value)} /></div>
-              <button className="fit">{t('common.add')}</button>
-            </div>
-          </form>
-        </Panel>
-      </div>
-    </div>
-  );
+export function SettingsPage() {
+ const {user}=useAuth();const {t}=useTranslation();
+ return <div><PageHead title={t('settings.title')}/><p className="page-intro">{t('settings.note')}</p>
+ <div className="settings-links"><button className="ghost" onClick={()=>document.getElementById('ai')?.scrollIntoView({behavior:'smooth'})}>{t('aiModels.title')}</button><button className="ghost" onClick={()=>document.getElementById('collection')?.scrollIntoView({behavior:'smooth'})}>{t('settings.collection')}</button></div>
+ <div className="grid" id="ai">{can(user,'ai.manage')&&<><AiModelSettings/><SemanticSettings/></>}{can(user,'ai.evaluate')&&<ModelEvaluation/>}
+ <div className="grid" id="collection">{can(user,'osint.configure')&&<OsintSettingsPanel/>}{can(user,'collector.view')&&<CollectorPanel/>}</div></div></div>;
 }
 
 const SOURCES = ['feeds', 'ct', 'dnstwist', 'telegram'] as const;
 const lines = (v: string) => v.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
 
 function CollectorPanel() {
+  const { user } = useAuth();
   const { t } = useTranslation();
   const toast = useToast();
   const qc = useQueryClient();
@@ -89,6 +51,7 @@ function CollectorPanel() {
   const h = data.health;
   return (
     <Panel title={t('col.title')} right={<ServiceTag status={data.service_up ? 'up' : 'down'} />} flush={false}>
+      <fieldset style={{border:0,padding:0,margin:0,minWidth:0}} disabled={!can(user, 'collector.manage')}>
       <Table heads={[t('col.source'), t('col.on'), t('col.lastRun'), t('col.sent'), t('col.state'), '']}>
         {SOURCES.map((s) => {
           const st = h?.sources[s];
@@ -117,6 +80,7 @@ function CollectorPanel() {
           <textarea id="cc" rows={6} placeholder="@channel_name" value={text.channels} onChange={(e) => setDraft({ ...text, channels: e.target.value })} /></div>
       </div>
       <div className="actions"><button disabled={!draft} onClick={() => void save({ brands: lines(text.brands), keywords: lines(text.keywords), channels: lines(text.channels) })}>{t('col.save')}</button></div>
+      </fieldset>
       <p className="note">{t('col.hint')}</p>
       {h && (!h.urlhaus || !h.phishtank) && <p className="note">{t('col.keysHint')}</p>}
     </Panel>
@@ -128,6 +92,9 @@ function OsintSettingsPanel() {
   const toast = useToast();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ['osint-settings'], queryFn: () => get<OsintSettings>('/settings/osint'), refetchInterval: 15_000 });
+  const [diagnostics,setDiagnostics]=useState<{source:string;status:number|null;ok:boolean;error?:string}[]|null>(null);
+  const [diagnosing,setDiagnosing]=useState(false);
+  const diagnose=async()=>{setDiagnosing(true);try{const result=await post<{checks:{source:string;status:number|null;ok:boolean;error?:string}[]}>('/settings/osint/diagnostics',{});setDiagnostics(result.checks);}catch(e){toast.error(e);}finally{setDiagnosing(false);}};
   if (!data) return null;
   const save = async (change: Partial<Pick<OsintSettings, 'mentions_enabled' | 'daily_limit' | 'min_incidents'>>) => {
     try { await patch('/settings/osint', change); toast.show(t('osint.saved')); } catch (e) { toast.error(e); }
@@ -148,7 +115,7 @@ function OsintSettingsPanel() {
         <div><label htmlFor="ol">{t('osint.limit')}</label><input id="ol" type="number" min={1} max={500} defaultValue={data.daily_limit} key={'l' + data.daily_limit} onBlur={(e) => num(e.target.value, (n) => n !== data.daily_limit && void save({ daily_limit: n }))} /></div>
         <div><label htmlFor="om">{t('osint.threshold')}</label><input id="om" type="number" min={1} max={50} defaultValue={data.min_incidents} key={'m' + data.min_incidents} onBlur={(e) => num(e.target.value, (n) => n !== data.min_incidents && void save({ min_incidents: n }))} /></div>
       </div>
-      <p className="note">{t('osint.settingsHint')}</p>
+      <p className="note">{t('osint.settingsHint')}</p><p className="note">{t('agentTools.osintNote')}</p><div className="actions"><button className="ghost" disabled={diagnosing} onClick={()=>void diagnose()}>{t('agentTools.diagnostics')}</button></div>{diagnostics&&<ul className="source-diagnostics">{diagnostics.map(d=><li key={d.source}><strong>{d.source}</strong><span className={'tag '+(d.ok?'up':'down')}>{d.status?'HTTP '+d.status:t('agentTools.connectionError')}</span></li>)}</ul>}
     </Panel>
   );
 }
@@ -156,17 +123,19 @@ function OsintSettingsPanel() {
 export function UsersPage() {
   const { t } = useTranslation();
   const { user: me } = useAuth();
+  const [permissionsTarget,setPermissionsTarget] = useState<User | null>(null);
+  const roles = useQuery({queryKey:['roles'],queryFn:()=>get<{roles:CustomRole[]}>('/roles'),enabled:can(me,'permissions.manage')});
   const toast = useToast();
   const qc = useQueryClient();
   const { data, error } = useQuery({ queryKey: ['users'], queryFn: () => get<{ users: User[] }>('/users') });
   if (error) return <ErrorPanel error={error} />;
   if (!data) return <Loading />;
-  const change = async (u: User, role: Role) => {
+  const change = async (u: User, choice: string) => {
     try {
-      await patch('/users/' + u.id, { role });
-      toast.show(`${u.username}: ${t('role.' + role)}`);
+      await patch('/users/' + u.id, { ...(choice.startsWith('custom:') ? {custom_role_id:Number(choice.slice(7))} : {role:choice}), expected_revision:u.permissions_revision });
+      toast.show(t('customRoles.assigned'));
     } catch (e) { toast.error(e); }
-    await qc.invalidateQueries({ queryKey: ['users'] });
+    await Promise.all([qc.invalidateQueries({queryKey:['users']}),qc.invalidateQueries({queryKey:['roles']}),qc.invalidateQueries({queryKey:['user-permissions']})]);
   };
   const setPassword = async (u: User) => {
     const password = window.prompt(t('sec.newFor', { name: u.username }));
@@ -180,33 +149,41 @@ export function UsersPage() {
     <div>
       <PageHead title={t('users.title')} extra={<span className="dim mono">{data.users.length}</span>} />
       <Panel title={t('users.accounts')}>
-        <Table heads={['#', t('auth.username'), t('auth.email'), t('users.roleCol'), t('common.created'), '']}>
+        <Table heads={['#', t('auth.username'), t('auth.email'), t('users.roleCol'), t('recordAccess.departments'), t('common.created'), '']}>
           {data.users.map((u) => (
             <tr key={u.id}>
               <td className="mono dim">{u.id}</td>
               <td>{u.username}{u.id === me?.id && <span className="dim"> {t('users.you')}</span>}</td>
               <td className="mono wrap">{u.email ?? <Dash />}</td>
               <td style={{ minWidth: 170 }}>
-                <select aria-label={t('users.roleFor', { name: u.username })} disabled={u.id === me?.id} value={u.role}
-                  onChange={(e) => void change(u, e.target.value as Role)}>
+                <select aria-label={t('users.roleFor', { name: u.username })} disabled={u.id === me?.id || !can(me, 'users.manage')} value={u.custom_role ? 'custom:'+u.custom_role.id : u.role}
+                  onChange={(e) => void change(u, e.target.value)}>
                   {ROLES.map((r) => <option key={r} value={r}>{t('role.' + r)}</option>)}
+                  {u.custom_role && !roles.data?.roles.some((r)=>r.id===u.custom_role!.id) && <option value={'custom:'+u.custom_role.id}>{u.custom_role.name}</option>}
+                  {!!roles.data?.roles.length && <optgroup label={t('customRoles.title')}>{roles.data.roles.map((r)=><option key={r.id} value={'custom:'+r.id}>{r.name}</option>)}</optgroup>}
                 </select>
               </td>
+              <td><UserDepartment target={u}/></td>
               <td className="mono dim">{u.created_at}</td>
-              <td className="num"><button className="ghost" onClick={() => void setPassword(u)}>{t('sec.setPassword')}</button></td>
+              <td className="num">{can(me, 'users.manage') && <button className="ghost" onClick={() => void setPassword(u)}>{t('sec.setPassword')}</button>} {can(me, 'permissions.manage') && <button className="ghost" disabled={u.role==='admin'} onClick={() => setPermissionsTarget(u)}>{t('access.edit')}</button>}</td>
             </tr>
           ))}
         </Table>
       </Panel>
+      {roles.error && <p role="alert">{roles.error.message}</p>}
+      {can(me,'departments.manage') && <Departments />}
+      {can(me,'permissions.manage') && <RoleManager />}
+      {permissionsTarget && <UserPermissions key={permissionsTarget.id} target={permissionsTarget} close={() => setPermissionsTarget(null)} />}
       <p className="note">{t('users.note')}</p>
     </div>
   );
 }
 
 export function AuditPage() {
+  const { user } = useAuth();
   const { t } = useTranslation();
   const { data, error } = useQuery({ queryKey: ['audit'], queryFn: () => get<{ entries: AuditEntry[] }>('/audit') });
-  const check = useQuery({ queryKey: ['audit-verify'], queryFn: () => get<AuditCheck>('/audit/verify') });
+  const check = useQuery({ queryKey: ['audit-verify'], queryFn: () => get<AuditCheck>('/audit/verify'), enabled: can(user, 'audit.verify') });
   if (error) return <ErrorPanel error={error} />;
   if (!data) return <Loading />;
   return (

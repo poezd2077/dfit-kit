@@ -1,14 +1,25 @@
+import {ScheduleCreator} from '../Schedules';
+import SpecialistAgent from '../SpecialistAgent';
+import IncidentAgent from '../IncidentAgent';
+import { can } from '../permissions';
 import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { del, download, get, patch, post } from '../api';
+import RecordAssignment from '../RecordAssignment';
+import EvidenceArchive from '../EvidenceArchive';
+import FaceRedaction from '../FaceRedaction';
+import OcrPanel from '../OcrPanel';
+import SemanticSearch from '../SemanticSearch';
+import ComplaintAnalysis from '../ComplaintAnalysis';
+import InstructionTemplates from '../InstructionTemplates';
 import { CasePanel, MergeForm, Timeline } from '../CaseTools';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
 import type { GraphData, IncidentDetail, IndicatorType } from '../types';
 import { Empty, ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
-import { around, incidentNodeId, incidentPath, INDICATOR_TYPES, isAdmin, isStaff, networkPath, percent } from '../util';
+import { around, incidentNodeId, incidentPath, INDICATOR_TYPES, FINANCIAL_TYPES, networkPath, percent } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
 
@@ -19,9 +30,9 @@ export function IncidentPage() {
   const toast = useToast();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const staff = isStaff(user?.role);
+  const staff = can(user, 'data.personal');
   const detail = useQuery({ queryKey: ['incident', id], queryFn: () => get<IncidentDetail>('/incidents/' + id) });
-  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph'), enabled: staff });
+  const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph'), enabled: can(user, 'networks.view') });
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -75,12 +86,12 @@ export function IncidentPage() {
           : <span className="tag hit">{t('net.inNetwork', { id: network.id, n: network.incidents })}</span>)}
         {staff && (
           <span className="head-actions">
-            <button className="ghost" onClick={() => void download(`/incidents/${id}/report.pdf`, `incident-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>
-            <button className="ghost" onClick={() => { setTitle(inc.title); setDescription(inc.description); setEditing(true); }}>{t('common.edit')}</button>
-            <button className="ghost" onClick={() => void run(() => patch('/incidents/' + id, { status: inc.status === 'open' ? 'closed' : 'open' }))}>
+            {can(user, 'reports.export') && <button className="ghost" onClick={() => void download(`/incidents/${id}/report.pdf`, `incident-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>}
+            {can(user, 'incidents.edit') && <button className="ghost" onClick={() => { setTitle(inc.title); setDescription(inc.description); setEditing(true); }}>{t('common.edit')}</button>}
+            {can(user, 'incidents.edit') && <button className="ghost" onClick={() => void run(() => patch('/incidents/' + id, { status: inc.status === 'open' ? 'closed' : 'open' }))}>
               {inc.status === 'open' ? t('inc.close') : t('inc.reopen')}
-            </button>
-            {isAdmin(user?.role) && <button className="ghost danger" onClick={remove}>{t('common.delete')}</button>}
+            </button>}
+            {can(user, 'incidents.delete') && <button className="ghost danger" onClick={remove}>{t('common.delete')}</button>}
           </span>
         )}
       </div>
@@ -103,16 +114,25 @@ export function IncidentPage() {
               <div className="wrap pre">{inc.description || <span className="dim">{t('common.noDescription')}</span>}</div>
             )}
           </Panel>}
-          <CasePanel key={inc.id + inc.tags.join()} inc={inc} staff={staff} onPatch={(body) => void run(() => patch('/incidents/' + id, body))} />
+          {staff && !user?.must_enroll_2fa && <InstructionTemplates key={'instructions-'+inc.id} context="incident" id={inc.id} />}
+          {can(user, 'semantic.use') && <SemanticSearch key={inc.id+':'+inc.title+':'+inc.description} id={inc.id} />}
+          {can(user,'specialists.report') && <SpecialistAgent key={'report-agent-'+inc.id} topic="report" targetId={inc.id} records={[{id:inc.id,label:inc.title}]}/>}
+          {can(user, 'agent.use') && <IncidentAgent key={'agent-'+inc.id+':'+inc.title+':'+inc.description+':'+indicators.length} id={inc.id} />}
+          {can(user, 'ai.use') && <ComplaintAnalysis key={'analysis-'+inc.id} id={inc.id} title={inc.title} description={inc.description} indicators={indicators} />}
+          {can(user, 'ocr.use') && <OcrPanel key={'ocr-'+inc.id} id={inc.id} description={inc.description} />}
+          {can(user, 'faces.use') && <FaceRedaction key={'faces-'+inc.id} id={inc.id} />}
+          {can(user, 'evidence.view') && <EvidenceArchive key={'evidence-'+inc.id} id={inc.id} description={inc.description} />}
+          <RecordAssignment key={'assignment-'+inc.id} id={inc.id} kind="incidents" assignee={inc.assignee_id??inc.assignee?.id??null} department={inc.department_id??null}/>
+          <CasePanel key={inc.id + inc.tags.join()} inc={inc} staff={can(user, 'incidents.edit')} onPatch={(body) => void run(() => patch('/incidents/' + id, body))} />
           <Panel title={t('inc.indicators')} right={indicators.length}>
             {indicators.length ? (
-              <Table heads={staff ? [t('common.typeCol'), t('common.value'), 'SHA-256', ''] : [t('common.typeCol'), t('common.value'), 'SHA-256']}>
+              <Table heads={can(user, 'indicators.manage') ? [t('common.typeCol'), t('common.value'), 'SHA-256', ''] : [t('common.typeCol'), t('common.value'), 'SHA-256']}>
                 {indicators.map((i) => (
                   <tr key={i.id}>
                     <td><TypeTag type={i.type} /></td>
-                    <td>{staff ? <IndicatorLink type={i.type} value={i.value} /> : <span className="mono wrap">{i.value}</span>}</td>
+                    <td>{can(user, 'indicators.view') ? <IndicatorLink type={i.type} value={i.value} /> : <span className="mono wrap">{i.value}</span>}{["phone","email","name","domain","url"].includes(i.type)&&<ScheduleCreator kind="osint_mentions" indicatorId={i.id}/>}</td>
                     <td className="mono dim" title={i.sha256}>{i.sha256 ? i.sha256.slice(0, 12) + '…' : '—'}</td>
-                    {staff && (
+                    {can(user, 'indicators.manage') && (
                       <td className="num">
                         <button className="ghost" aria-label={t('inc.removeIndicator', { value: i.value })}
                           onClick={() => void run(() => del(`/incidents/${id}/indicators/${i.id}`))}>✕</button>
@@ -122,7 +142,7 @@ export function IncidentPage() {
                 ))}
               </Table>
             ) : <Empty>{t('inc.noIndicators')}</Empty>}
-            {staff && (
+            {can(user, 'indicators.manage') && (
               <form className="inline-form" onSubmit={addIndicator}>
                 <div className="row">
                   <div className="fit">
@@ -130,9 +150,10 @@ export function IncidentPage() {
                       {INDICATOR_TYPES.map((k) => <option key={k} value={k}>{t('type.' + k)}</option>)}
                     </select>
                   </div>
-                  <input aria-label={t('form.indicatorValue')} placeholder="+7 777 123 45 67" required value={newValue} onChange={(e) => setNewValue(e.target.value)} />
+                  <input aria-label={t('form.indicatorValue')} placeholder={FINANCIAL_TYPES.includes(newType) ? t('financial.' + newType) : '+7 777 123 45 67'} required value={newValue} onChange={(e) => setNewValue(e.target.value)} />
                   <button className="fit">{t('inc.addIndicator')}</button>
                 </div>
+                {FINANCIAL_TYPES.includes(newType) && <p className="note">{t('financial.note')}</p>}
               </form>
             )}
           </Panel>
@@ -167,13 +188,13 @@ export function IncidentPage() {
             </div>
             {staff && <p className="note pad">{t('inc.matchNote')} {source === 'search-service' ? t('inc.bySearch') : t('inc.byCore')}</p>}
           </Panel>
-          {staff && <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
+          {can(user, 'networks.view') && <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>
             {graph.data
               ? <Suspense fallback={<div className="viz small"><Loading /></div>}><GraphView key={id} data={around(graph.data, nodeId, 3)} size="small" focus={nodeId} /></Suspense>
               : <div className="viz small"><Loading /></div>}
           </Panel>}
-          {staff && <Timeline events={timeline} staff={staff} onComment={comment} />}
-          {staff && inc.merged_into == null && <MergeForm id={inc.id} onMerge={merge} />}
+          {staff && <Timeline events={timeline} staff={can(user, 'incidents.comment')} onComment={comment} />}
+          {can(user, 'incidents.merge') && inc.merged_into == null && <MergeForm id={inc.id} onMerge={merge} />}
         </div>
       </div>
     </div>

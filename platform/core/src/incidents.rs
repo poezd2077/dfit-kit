@@ -11,7 +11,7 @@ pub(crate) struct IncidentIn {
     pub(crate) indicators: Vec<IndicatorIn>,
 }
 
-pub(crate) async fn list_incidents(State(st): State<AppState>, _user: AuthUser) -> ApiResult {
+pub(crate) async fn list_incidents(State(st): State<AppState>, user: AuthUser) -> ApiResult {
     type Row = (i64, String, String, String, String, i64, i64, String, Option<String>, Option<String>, Vec<String>, Option<i64>);
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT i.id, i.title, i.status, {created}, u.username,
@@ -19,12 +19,12 @@ pub(crate) async fn list_incidents(State(st): State<AppState>, _user: AuthUser) 
                 (SELECT COUNT(DISTINCT b.incident_id) FROM indicators a
                    JOIN indicators b ON b.type = a.type AND b.value = a.value
                                     AND b.incident_id <> a.incident_id
-                  WHERE a.incident_id = i.id),
-                i.priority, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, i.merged_into
+                  WHERE a.incident_id = i.id AND {b_scope}),
+                i.priority, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, CASE WHEN EXISTS(SELECT 1 FROM incidents merged_i WHERE merged_i.id=i.merged_into AND {merged_scope}) THEN i.merged_into ELSE NULL END
          FROM incidents i JOIN users u ON u.id = i.created_by
          LEFT JOIN users au ON au.id = i.assignee_id
-         ORDER BY i.id DESC",
-        created = ts("i.created_at")
+         WHERE {scope} ORDER BY i.id DESC",
+        scope=user.incident_filter("i"),merged_scope=user.incident_filter("merged_i"), b_scope=user.indicator_filter("b"),created = ts("i.created_at")
     ))
     .fetch_all(&st.db)
     .await?;
@@ -32,9 +32,9 @@ pub(crate) async fn list_incidents(State(st): State<AppState>, _user: AuthUser) 
         .into_iter()
         .map(|(id, title, status, created_at, created_by, indicators, matches, priority, assignee, due_date, tags, merged_into)| {
             json!({
-                "id": id, "title": title, "status": status, "created_at": created_at,
-                "created_by": created_by, "indicator_count": indicators, "match_count": matches,
-                "priority": priority, "assignee": assignee, "due_date": due_date, "tags": tags,
+                "id": id, "title": if user.personal(){title}else{format!("Инцидент #{id}")}, "status": status, "created_at": created_at,
+                "created_by": if user.personal(){created_by}else{String::new()}, "indicator_count": indicators, "match_count": matches,
+                "priority": priority, "assignee": if user.personal(){assignee}else{None}, "due_date": due_date, "tags": if user.personal(){tags}else{Vec::new()},
                 "merged_into": merged_into,
             })
         })
@@ -47,7 +47,8 @@ pub(crate) async fn create_incident(
     user: AuthUser,
     ApiJson(inc): ApiJson<IncidentIn>,
 ) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("incidents.create")?;
+    user.creation_ready(false)?;
     let title = inc.title.trim();
     if title.is_empty() || title.chars().count() > 200 {
         return Err(ApiError::bad("Название: от 1 до 200 символов"));
@@ -55,15 +56,16 @@ pub(crate) async fn create_incident(
     if inc.indicators.len() > 100 {
         return Err(ApiError::bad("Не больше 100 индикаторов за раз"));
     }
+    if !inc.indicators.is_empty() {user.require_permission("indicators.manage")?;}
     let items = prepare(&inc.indicators)?;
     let hashes = hash_indicators(&st, &items).await;
     let mut tx = st.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO incidents (title, description, created_by) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO incidents (title, description, created_by,department_id,assignee_id) VALUES ($1, $2, $3,$4,$5) RETURNING id",
     )
     .bind(title)
     .bind(inc.description.trim())
-    .bind(user.id)
+    .bind(user.id).bind(user.department_id).bind(user.new_assignee(false))
     .fetch_one(&mut *tx)
     .await?;
     for ((kind, value), hash) in items.iter().zip(&hashes) {
@@ -85,15 +87,15 @@ pub(crate) async fn incident_exists(c: &mut PgConnection, id: i64) -> Result<(),
 
 /// Запасной поиск внутри ядра: только точные совпадения. Работает, когда
 /// Search Service не подключён или не отвечает.
-pub(crate) async fn find_matches(db: &PgPool, id: i64) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+pub(crate) async fn find_matches(db: &PgPool, id: i64,user:&AuthUser) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
         "SELECT b.incident_id, inc.title, a.type, a.value
          FROM indicators a
          JOIN indicators b ON b.type = a.type AND b.value = a.value
                           AND b.incident_id <> a.incident_id
          JOIN incidents inc ON inc.id = b.incident_id
-         WHERE a.incident_id = $1
-         ORDER BY b.incident_id",
+         WHERE a.incident_id = $1 AND {}
+         ORDER BY b.incident_id",user.incident_filter("inc"))
     )
     .bind(id)
     .fetch_all(db)
@@ -116,14 +118,14 @@ pub(crate) async fn find_matches(db: &PgPool, id: i64) -> Result<Vec<Value>, Api
 
 pub(crate) type IncidentRow = (
     i64, String, String, String, String, String, Option<i64>,
-    String, Option<i64>, Option<String>, Option<String>, Vec<String>, Option<i64>,
+    String, Option<i64>, Option<String>, Option<String>, Vec<String>, Option<i64>,Option<i64>,
 );
 
 /// Карточка инцидента и его лента (события и комментарии по порядку).
 pub(crate) async fn load_incident(db: &PgPool, id: i64) -> Result<(Value, Vec<Value>), ApiError> {
     let row: Option<IncidentRow> = sqlx::query_as(&format!(
         "SELECT i.id, i.title, i.description, i.status, {created}, u.username, i.request_id,
-                i.priority, i.assignee_id, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, i.merged_into
+                i.priority, i.assignee_id, au.username, to_char(i.due_date, 'YYYY-MM-DD'), i.tags, i.merged_into,i.department_id
          FROM incidents i JOIN users u ON u.id = i.created_by
          LEFT JOIN users au ON au.id = i.assignee_id WHERE i.id = $1",
         created = ts("i.created_at")
@@ -131,14 +133,14 @@ pub(crate) async fn load_incident(db: &PgPool, id: i64) -> Result<(Value, Vec<Va
     .bind(id)
     .fetch_optional(db)
     .await?;
-    let (iid, title, description, status, created_at, created_by, request_id, priority, assignee_id, assignee, due_date, tags, merged_into) =
+    let (iid, title, description, status, created_at, created_by, request_id, priority, assignee_id, assignee, due_date, tags, merged_into,department_id) =
         row.ok_or_else(|| ApiError::not_found("Инцидент"))?;
     let incident = json!({
         "id": iid, "title": title, "description": description, "status": status,
         "created_at": created_at, "created_by": created_by, "request_id": request_id,
         "priority": priority,
-        "assignee": assignee.map(|name| json!({ "id": assignee_id, "username": name })),
-        "due_date": due_date, "tags": tags, "merged_into": merged_into,
+        "assignee_id":assignee_id,"assignee": assignee.map(|name| json!({ "id": assignee_id, "username": name })),
+        "due_date": due_date, "tags": tags, "merged_into": merged_into,"department_id":department_id,
     });
     let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(&format!(
         "SELECT e.id, e.kind, e.body, {created}, u.username
@@ -159,11 +161,23 @@ pub(crate) async fn load_incident(db: &PgPool, id: i64) -> Result<(Value, Vec<Va
 }
 
 pub(crate) async fn get_incident(State(st): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> ApiResult {
-    let mut view = incident_view(&st, id).await?;
-    if !user.is_staff() {
+    let mut view = incident_view(&st, id,&user).await?;
+    if !user.personal() {
         redact_for_public(&mut view);
     }
+    restrict_incident_sections(&user,&mut view);
     ok(view)
+}
+
+pub(crate) fn restrict_incident_sections(user:&AuthUser,view:&mut Value) {
+    if !user.can("osint.view") {view["enrichments"]=json!({});}
+    if !user.can("networks.view") {view["network"]=Value::Null;}
+    if user.is_staff() && !user.can("indicators.view") {
+        view["indicators"]=json!([]);view["matches"]=json!([]);
+        if let Some(timeline)=view["timeline"].as_array_mut() {
+            for event in timeline {if event["kind"]=="indicator_added" {event["body"]=json!("");}}
+        }
+    }
 }
 
 /// Вид карточки для обычного пользователя: без описания, ленты, отпечатков и
@@ -171,6 +185,9 @@ pub(crate) async fn get_incident(State(st): State<AppState>, user: AuthUser, Pat
 pub(crate) fn redact_for_public(view: &mut Value) {
     view["restricted"] = json!(true);
     view["incident"]["description"] = json!("");
+    let id=view["incident"]["id"].as_i64().unwrap_or(0);
+    view["incident"]["title"]=json!(format!("Инцидент #{id}"));
+    view["incident"]["created_by"]=json!("");view["incident"]["assignee"]=Value::Null;view["incident"]["tags"]=json!([]);
     if let Some(list) = view["indicators"].as_array_mut() {
         for i in list {
             let masked = mask(i["type"].as_str().unwrap_or(""), i["value"].as_str().unwrap_or(""));
@@ -189,9 +206,17 @@ pub(crate) fn redact_for_public(view: &mut Value) {
 }
 
 /// Всё об инциденте: карточка, индикаторы, возможные связи, сеть, лента.
-pub(crate) async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiError> {
-    let (incident, timeline) = load_incident(&st.db, id).await?;
+pub(crate) async fn incident_view(st: &AppState, id: i64,user:&AuthUser) -> Result<Value, ApiError> {
+    user.check_incident(st,id).await?;
+    let (mut incident, mut timeline) = load_incident(&st.db, id).await?;
 
+    if user.incident_scope!=RecordScope::All {
+        for event in &mut timeline {if ["merged_from","merged_into"].contains(&event["kind"].as_str().unwrap_or("")) {
+            if let Some(other)=event["body"].as_str().and_then(|v|v.parse().ok()) {if user.check_incident(st,other).await.is_err(){event["body"]=json!("");}}
+        }}
+    }
+    if let Some(target)=incident["merged_into"].as_i64() {if user.check_incident(st,target).await.is_err(){incident["merged_into"]=Value::Null;}}
+    if let Some(request)=incident["request_id"].as_i64() {if !user.can("requests.view") || user.check_request(st,request).await.is_err(){incident["request_id"]=Value::Null;}}
     let rows: Vec<(i64, String, String, String)> =
         sqlx::query_as("SELECT id, type, value, hash FROM indicators WHERE incident_id = $1 ORDER BY id")
             .bind(id)
@@ -202,10 +227,10 @@ pub(crate) async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiEr
         .map(|(id, kind, value, hash)| json!({ "id": id, "type": kind, "value": value, "sha256": hash }))
         .collect();
 
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
         "SELECT x.incident_id, x.type, x.value, inc.title
          FROM indicators x JOIN incidents inc ON inc.id = x.incident_id
-         WHERE x.incident_id <> $1 ORDER BY x.id DESC LIMIT $2",
+         WHERE x.incident_id <> $1 AND {} ORDER BY x.id DESC LIMIT $2",user.incident_filter("inc"))
     )
     .bind(id)
     .bind(MAX_CANDIDATES)
@@ -247,10 +272,10 @@ pub(crate) async fn incident_view(st: &AppState, id: i64) -> Result<Value, ApiEr
     }
     let (matches, source) = match found {
         Some(m) => (m, "search-service"),
-        None => (find_matches(&st.db, id).await?, "core"),
+        None => (find_matches(&st.db, id,user).await?, "core"),
     };
     // Сеть, в которую входит инцидент (если в ней больше одного инцидента).
-    let analysis = analysis(st).await?;
+    let analysis = analysis_for(st,user).await?;
     let network = analysis.network_of.get(&id).and_then(|net| {
         let size = analysis.clusters.iter().find(|c| c.id == *net)?.incidents.len();
         (size > 1).then(|| json!({ "id": net, "incidents": size }))
@@ -305,7 +330,7 @@ pub(crate) async fn update_incident(
     Path(id): Path<i64>,
     ApiJson(p): ApiJson<IncidentPatch>,
 ) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("incidents.edit")?;
     let title = p.title.as_deref().map(str::trim);
     if let Some(t) = title {
         if t.is_empty() || t.chars().count() > 200 {
@@ -385,6 +410,7 @@ pub(crate) async fn update_incident(
         changed.push("срок".to_string());
     }
     if let Some(assignee) = p.assignee_id {
+        user.require_permission("incidents.assign")?;
         let name: Option<String> = match assignee {
             Some(uid) => {
                 // Вести инцидент может только следователь или администратор.
@@ -400,7 +426,7 @@ pub(crate) async fn update_incident(
         };
         sqlx::query("UPDATE incidents SET assignee_id = $1 WHERE id = $2").bind(assignee).bind(id).execute(&mut *tx).await?;
         event(&mut tx, id, Some(user.id), "assignee", name.as_deref().unwrap_or("")).await?;
-        notify(&mut tx, assignee, user.id, &format!("Вам назначен инцидент #{id}"), Some(id)).await?;
+        notify(&mut tx, assignee, user.id, &format!("Вам назначен инцидент #{id}"), Some(id),None).await?;
         changed.push(format!("следователь -> {}", name.as_deref().unwrap_or("никто")));
     }
     if !changed.is_empty() {
@@ -421,7 +447,7 @@ pub(crate) async fn add_comment(
     Path(id): Path<i64>,
     ApiJson(c): ApiJson<CommentIn>,
 ) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("incidents.comment")?;
     let body = c.body.trim();
     if body.is_empty() || body.chars().count() > 5000 {
         return Err(ApiError::bad("Комментарий: от 1 до 5000 символов"));
@@ -435,7 +461,7 @@ pub(crate) async fn add_comment(
     event(&mut tx, id, Some(user.id), "comment", body).await?;
     // О комментарии узнаёт тот, кто ведёт инцидент; если никто не ведёт — тот, кто его завёл.
     let text = format!("{} оставил комментарий к инциденту #{id}", user.username);
-    notify(&mut tx, assignee.or(Some(creator)), user.id, &text, Some(id)).await?;
+    notify(&mut tx, assignee.or(Some(creator)), user.id, &text, Some(id),None).await?;
     tx.commit().await?;
     created(json!({ "success": true }))
 }
@@ -453,12 +479,13 @@ pub(crate) async fn merge_incident(
     Path(id): Path<i64>,
     ApiJson(m): ApiJson<MergeIn>,
 ) -> ApiResult {
-    user.require_staff()?;
+    user.require_permission("incidents.merge")?;
     if m.into == id {
         return Err(ApiError::bad("Нельзя объединить инцидент с самим собой"));
     }
     let mut tx = st.db.begin().await?;
     incident_exists(&mut tx, id).await?;
+    user.check_incident(&st,m.into).await?;
     let target: Option<Option<i64>> = sqlx::query_scalar("SELECT merged_into FROM incidents WHERE id = $1")
         .bind(m.into)
         .fetch_optional(&mut *tx)
@@ -476,8 +503,8 @@ pub(crate) async fn merge_incident(
         return Err(ApiError::new(StatusCode::CONFLICT, "conflict", "Инцидент уже объединён с другим"));
     }
     let moved = sqlx::query(
-        "INSERT INTO indicators (incident_id, type, value, hash)
-         SELECT $1, type, value, hash FROM indicators WHERE incident_id = $2
+        "INSERT INTO indicators (incident_id, type, value, hash, observed_at, time_estimated)
+         SELECT $1, type, value, hash, observed_at, time_estimated FROM indicators WHERE incident_id = $2
          ON CONFLICT (incident_id, type, value) DO NOTHING",
     )
     .bind(m.into)
@@ -500,12 +527,12 @@ pub(crate) async fn merge_incident(
 
 /// Кого можно назначить на инцидент: следователи и администраторы.
 pub(crate) async fn list_staff(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    user.require_staff()?;
+    if !user.can("incidents.assign"){user.require_permission("requests.assign")?;}
     let rows: Vec<(i64, String, String)> =
         sqlx::query_as("SELECT id, username, role FROM users WHERE role IN ('admin', 'investigator') ORDER BY username")
             .fetch_all(&st.db)
             .await?;
-    let staff: Vec<Value> = rows.into_iter().map(|(id, username, role)| json!({ "id": id, "username": username, "role": role })).collect();
+    let staff: Vec<Value> = rows.into_iter().map(|(id, username, role)| json!({ "id": id, "username": if user.personal(){username}else{format!("Сотрудник #{id}")}, "role": role })).collect();
     ok(json!({ "success": true, "staff": staff }))
 }
 

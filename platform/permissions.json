@@ -1,0 +1,1106 @@
+[
+  {
+    "id": "dashboard.view",
+    "labels": {
+      "ru": "Панель",
+      "en": "Dashboard",
+      "kk": "Басқару панелі"
+    },
+    "defaults": [
+      "admin",
+      "investigator",
+      "user"
+    ],
+    "requires": [],
+    "staff_only": false,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.view",
+    "labels": {
+      "ru": "Просмотр инцидентов",
+      "en": "View incidents",
+      "kk": "Инциденттерді көру"
+    },
+    "defaults": [
+      "admin",
+      "investigator",
+      "user"
+    ],
+    "requires": [],
+    "staff_only": false,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.create",
+    "labels": {
+      "ru": "Создание инцидентов",
+      "en": "Create incidents",
+      "kk": "Инцидент жасау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.edit",
+    "labels": {
+      "ru": "Изменение инцидентов",
+      "en": "Edit incidents",
+      "kk": "Инцидентті өзгерту"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.delete",
+    "labels": {
+      "ru": "Удаление инцидентов",
+      "en": "Delete incidents",
+      "kk": "Инцидентті жою"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "incidents.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.comment",
+    "labels": {
+      "ru": "Комментарии",
+      "en": "Comments",
+      "kk": "Пікірлер"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.merge",
+    "labels": {
+      "ru": "Объединение инцидентов",
+      "en": "Merge incidents",
+      "kk": "Инциденттерді біріктіру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "indicators.manage",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "incidents.import",
+    "labels": {
+      "ru": "Импорт инцидентов",
+      "en": "Import incidents",
+      "kk": "Инциденттерді импорттау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.create",
+      "indicators.manage",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "indicators.view",
+    "labels": {
+      "ru": "Просмотр индикаторов",
+      "en": "View indicators",
+      "kk": "Индикаторларды көру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "indicators.manage",
+    "labels": {
+      "ru": "Изменение индикаторов",
+      "en": "Manage indicators",
+      "kk": "Индикаторларды өзгерту"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "search.view",
+    "labels": {
+      "ru": "Поиск по платформе",
+      "en": "Platform search",
+      "kk": "Платформада іздеу"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "requests.view",
+    "labels": {
+      "ru": "Просмотр заявок",
+      "en": "View requests",
+      "kk": "Өтінімдерді көру"
+    },
+    "defaults": [
+      "admin",
+      "investigator",
+      "user"
+    ],
+    "requires": [],
+    "staff_only": false,
+    "admin_only": false
+  },
+  {
+    "id": "requests.create",
+    "labels": {
+      "ru": "Подача заявок",
+      "en": "Submit requests",
+      "kk": "Өтінім беру"
+    },
+    "defaults": [
+      "admin",
+      "investigator",
+      "user"
+    ],
+    "requires": [
+      "requests.view"
+    ],
+    "staff_only": false,
+    "admin_only": false
+  },
+  {
+    "id": "requests.accept",
+    "labels": {
+      "ru": "Принятие заявок",
+      "en": "Accept requests",
+      "kk": "Өтінімдерді қабылдау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "requests.view",
+      "incidents.create",
+      "indicators.manage",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "requests.reject",
+    "labels": {
+      "ru": "Отклонение заявок",
+      "en": "Reject requests",
+      "kk": "Өтінімдерді қабылдамау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "requests.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "networks.view",
+    "labels": {
+      "ru": "Сети, граф и пути",
+      "en": "Networks, graph and paths",
+      "kk": "Желілер, граф және жолдар"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "reports.export",
+    "labels": {
+      "ru": "Экспорт PDF и CSV",
+      "en": "Export PDF and CSV",
+      "kk": "PDF және CSV экспорты"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "osint.view",
+    "labels": {
+      "ru": "Сохранённые результаты OSINT",
+      "en": "Saved OSINT results",
+      "kk": "Сақталған OSINT нәтижелері"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "osint.run",
+    "labels": {
+      "ru": "Запуск OSINT и обогащения",
+      "en": "Run OSINT and enrichment",
+      "kk": "OSINT және байытуды іске қосу"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "osint.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "osint.configure",
+    "labels": {
+      "ru": "Настройки OSINT",
+      "en": "Configure OSINT",
+      "kk": "OSINT баптаулары"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "services.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "findings.view",
+    "labels": {
+      "ru": "Просмотр находок",
+      "en": "View findings",
+      "kk": "Табылғандарды көру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "indicators.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "findings.accept",
+    "labels": {
+      "ru": "Принятие находок",
+      "en": "Accept findings",
+      "kk": "Табылғандарды қабылдау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "findings.view",
+      "incidents.create",
+      "indicators.manage"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "findings.reject",
+    "labels": {
+      "ru": "Отклонение находок",
+      "en": "Reject findings",
+      "kk": "Табылғандарды қабылдамау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "findings.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "collector.view",
+    "labels": {
+      "ru": "Состояние и настройки сборщика",
+      "en": "Collector status and settings",
+      "kk": "Жинаушы күйі және баптаулары"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "services.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "collector.manage",
+    "labels": {
+      "ru": "Настройка и запуск сборщика",
+      "en": "Configure and run collector",
+      "kk": "Жинаушыны баптау және іске қосу"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "collector.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "services.view",
+    "labels": {
+      "ru": "Просмотр сервисов",
+      "en": "View services",
+      "kk": "Сервистерді көру"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "services.manage",
+    "labels": {
+      "ru": "Регистрация сервисов",
+      "en": "Register services",
+      "kk": "Сервистерді тіркеу"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "services.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "ai.use",
+    "labels": {
+      "ru": "Разбор жалоб моделью",
+      "en": "Analyze complaints with AI",
+      "kk": "Шағымдарды ЖИ арқылы талдау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "ai.manage",
+    "labels": {
+      "ru": "Выбор и обслуживание моделей",
+      "en": "Select and maintain models",
+      "kk": "Модельді таңдау және қызмет көрсету"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "services.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "ocr.use",
+    "labels": {
+      "ru": "Распознавание текста OCR",
+      "en": "Extract text with OCR",
+      "kk": "OCR мәтінін тану"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "faces.use",
+    "labels": {
+      "ru": "Скрытие лиц",
+      "en": "Redact faces",
+      "kk": "Беттерді жасыру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "evidence.view",
+    "labels": {
+      "ru": "Просмотр и скачивание материалов",
+      "en": "View and download evidence",
+      "kk": "Материалдарды көру және жүктеп алу"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "evidence.upload",
+    "labels": {
+      "ru": "Загрузка материалов",
+      "en": "Upload evidence",
+      "kk": "Материалдарды жүктеу"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "evidence.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "evidence.verify",
+    "labels": {
+      "ru": "Проверка SHA-256 материалов",
+      "en": "Verify evidence SHA-256",
+      "kk": "Материал SHA-256 тексеру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "evidence.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "users.view",
+    "labels": {
+      "ru": "Просмотр пользователей",
+      "en": "View users",
+      "kk": "Пайдаланушыларды көру"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "users.manage",
+    "labels": {
+      "ru": "Роли и пароли пользователей",
+      "en": "User roles and passwords",
+      "kk": "Пайдаланушылар рөлдері мен құпиясөздері"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "users.view"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "permissions.manage",
+    "labels": {
+      "ru": "Настройка прав доступа",
+      "en": "Manage permissions",
+      "kk": "Қол жеткізу құқықтарын баптау"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "users.view"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "audit.view",
+    "labels": {
+      "ru": "Просмотр журнала",
+      "en": "View audit log",
+      "kk": "Журналды көру"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "audit.verify",
+    "labels": {
+      "ru": "Проверка целостности журнала",
+      "en": "Verify audit integrity",
+      "kk": "Журнал тұтастығын тексеру"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "audit.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "data.personal",
+    "labels": {
+      "ru": "Персональные данные",
+      "en": "Personal data",
+      "kk": "Жеке деректер"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "departments.view",
+    "labels": {
+      "ru": "Просмотр подразделений",
+      "en": "View departments",
+      "kk": "Бөлімдерді көру"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "departments.manage",
+    "labels": {
+      "ru": "Управление подразделениями",
+      "en": "Manage departments",
+      "kk": "Бөлімдерді басқару"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "departments.view"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "incidents.assign",
+    "labels": {
+      "ru": "Назначение инцидентов",
+      "en": "Assign incidents",
+      "kk": "Инциденттерді тағайындау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "requests.assign",
+    "labels": {
+      "ru": "Назначение заявок",
+      "en": "Assign requests",
+      "kk": "Өтінімдерді тағайындау"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "requests.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "jobs.view",
+    "labels": {
+      "ru": "Просмотр заданий",
+      "kk": "Тапсырмаларды көру",
+      "en": "View jobs"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "jobs.cancel",
+    "labels": {
+      "ru": "Отмена заданий",
+      "kk": "Тапсырмаларды тоқтату",
+      "en": "Cancel jobs"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "semantic.use",
+    "labels": {
+      "ru": "Смысловой поиск жалоб",
+      "kk": "Шағымдарды мағынасы бойынша іздеу",
+      "en": "Semantic complaint search"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "incidents.view",
+      "data.personal",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "images.compare",
+    "labels": {
+      "ru": "Сравнение изображений и аватаров",
+      "kk": "Суреттер мен аватарларды салыстыру",
+      "en": "Compare images and avatars"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "evidence.view",
+      "data.personal",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "audio.use",
+    "labels": {
+      "ru": "Расшифровка и проверка аудио",
+      "kk": "Аудионы мәтінге айналдыру және тексеру",
+      "en": "Transcribe and review audio"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "evidence.view",
+      "data.personal",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "audio.apply",
+    "labels": {
+      "ru": "Добавление расшифровки в инцидент",
+      "kk": "Аудио мәтінін инцидентке қосу",
+      "en": "Add transcript to incident"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "audio.use",
+      "incidents.edit"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "ai.evaluate",
+    "labels": {
+      "ru": "Оценка моделей на тестовых материалах",
+      "kk": "Модельдерді сынақ материалдарында бағалау",
+      "en": "Evaluate models on test materials"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "ai.manage",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "agent.use",
+    "labels": {
+      "ru": "Агент по инциденту",
+      "kk": "Инцидент агенті",
+      "en": "Incident agent"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "ai.use",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "agent.apply",
+    "labels": {
+      "ru": "Подтверждение предложений агента",
+      "kk": "Агент ұсыныстарын растау",
+      "en": "Confirm agent proposals"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "agent.use",
+      "indicators.manage"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "specialists.use",
+    "labels": {
+      "ru": "Специализированные агенты",
+      "kk": "Маманданған агенттер",
+      "en": "Specialist agents"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "ai.use",
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "specialists.network",
+    "labels": {
+      "ru": "Агент сети",
+      "kk": "Желі агенті",
+      "en": "Network agent"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "specialists.use",
+      "networks.view",
+      "indicators.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "specialists.collector",
+    "labels": {
+      "ru": "Агент находок Collector",
+      "kk": "Collector табылғандар агенті",
+      "en": "Collector findings agent"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "specialists.use",
+      "findings.view",
+      "indicators.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "specialists.report",
+    "labels": {
+      "ru": "Агент черновика отчёта",
+      "kk": "Есеп жобасының агенті",
+      "en": "Report draft agent"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "specialists.use",
+      "reports.export",
+      "indicators.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "specialists.review",
+    "labels": {
+      "ru": "Проверка обзоров специалистов",
+      "kk": "Мамандар шолуын тексеру",
+      "en": "Review specialist results"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "specialists.use"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "schedules.manage",
+    "labels": {
+      "ru": "Расписания проверок",
+      "kk": "Тексеру кестелері",
+      "en": "Check schedules"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "jobs.view"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "schedules.policy",
+    "labels": {
+      "ru": "Разрешение автоматических проверок",
+      "kk": "Автоматты тексерулерге рұқсат",
+      "en": "Allow scheduled checks"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "schedules.manage"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "schedules.external",
+    "labels": {
+      "ru": "Внешние проверки по расписанию",
+      "kk": "Кесте бойынша сыртқы тексерулер",
+      "en": "Schedule external checks"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "schedules.manage",
+      "osint.run"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "services.logs",
+    "labels": {
+      "ru": "Просмотр технических журналов сервисов",
+      "kk": "Сервистердің техникалық журналдары",
+      "en": "View service technical logs"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [
+      "services.view"
+    ],
+    "staff_only": true,
+    "admin_only": true
+  },
+  {
+    "id": "assistant.use",
+    "labels": {
+      "ru": "Диалог с агентом платформы",
+      "kk": "Платформа агентімен диалог",
+      "en": "Chat with platform agent"
+    },
+    "defaults": [
+      "admin",
+      "investigator"
+    ],
+    "requires": [
+      "ai.use",
+      "jobs.view",
+      "data.personal"
+    ],
+    "staff_only": true,
+    "admin_only": false
+  },
+  {
+    "id": "settings.view",
+    "labels": {
+      "ru": "Просмотр настроек платформы",
+      "kk": "Платформа баптауларын көру",
+      "en": "View platform settings"
+    },
+    "defaults": [
+      "admin"
+    ],
+    "requires": [],
+    "staff_only": true,
+    "admin_only": false
+  }
+]

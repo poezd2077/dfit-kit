@@ -1,3 +1,4 @@
+import { can } from '../permissions';
 import { lazy, Suspense } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -6,8 +7,8 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { get } from '../api';
 import { useAuth } from '../auth';
 import type { GraphData, IncidentRow, RequestRow, Service, Stats } from '../types';
-import { Empty, ErrorPanel, IndicatorLink, LinksBadge, Loading, Panel, RequestTag, ServiceTag, StatusTag, Table, TypeTag } from '../ui';
-import { incidentPath, isAdmin, isStaff, TYPE_COLORS } from '../util';
+import { Empty, ErrorPanel, IndicatorLink, LinksBadge, Loading, PageHead, Panel, RequestTag, ServiceTag, StatusTag, Table, TypeTag } from '../ui';
+import { incidentPath, TYPE_COLORS } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
 
@@ -19,25 +20,27 @@ export function DashboardPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const navigate = useNavigate();
-  const admin = isAdmin(user?.role);
-  const staff = isStaff(user?.role);
+  const admin = can(user, 'services.view');
+  const staff = can(user, 'networks.view');
   const stats = useQuery({ queryKey: ['stats'], queryFn: () => get<Stats>('/stats') });
-  const incidents = useQuery({ queryKey: ['incidents'], queryFn: () => get<{ incidents: IncidentRow[] }>('/incidents') });
+  const incidents = useQuery({ queryKey: ['incidents'], queryFn: () => get<{ incidents: IncidentRow[] }>('/incidents'), enabled: can(user, 'incidents.view') });
   const graph = useQuery({ queryKey: ['graph'], queryFn: () => get<GraphData>('/graph'), enabled: staff });
   const services = useQuery({ queryKey: ['services'], queryFn: () => get<{ services: Service[] }>('/services'), enabled: admin });
-  const requests = useQuery({ queryKey: ['requests'], queryFn: () => get<{ requests: RequestRow[] }>('/requests'), enabled: !admin });
+  const requests = useQuery({ queryKey: ['requests'], queryFn: () => get<{ requests: RequestRow[] }>('/requests'), enabled: !admin && can(user, 'requests.view') });
 
   const failed = stats.error ?? incidents.error;
   if (failed) return <ErrorPanel error={failed} />;
-  if (!stats.data || !incidents.data) return <Loading />;
+  if (!stats.data || (can(user, 'incidents.view') && !incidents.data)) return <Loading />;
   const st = stats.data;
-  const recent = incidents.data.incidents.slice(0, 8);
+  const recent = incidents.data?.incidents.slice(0, 8) ?? [];
   const svcNote = !st.services ? t('dash.svcNone') : st.services_up === st.services ? t('dash.svcAll') : t('dash.svcSome');
   const pie = st.by_type.map((x) => ({ ...x, name: t('type.' + x.type) }));
   const maxTop = Math.max(1, ...st.top_indicators.map((x) => x.incidents));
 
   return (
-    <div>
+    <div className="dashboard-page">
+      <PageHead title={t('shell.overview')} extra={can(user, 'incidents.create') ? <Link className="button-link" to="/incidents?create=1">+ {t('shell.newIncident')}</Link> : undefined} />
+      <p className="page-intro">{t('shell.overviewNote')}</p>
       <div className="stats">
         <Stat k={t('dash.incidents')} v={st.incidents} s={t('dash.openCount', { n: st.open })} />
         <Stat k={t('dash.indicators')} v={st.indicators} s={t('dash.unique')} />
@@ -48,7 +51,7 @@ export function DashboardPage() {
       </div>
       <div className="grid g23">
         <div className="grid">
-          <Panel title={t('dash.recent')} right={<Link to="/incidents">{t('common.all')} →</Link>}>
+          {can(user, 'incidents.view') && <Panel title={t('dash.recent')} right={<Link to="/incidents">{t('common.all')} →</Link>}>
             {recent.length ? (
               <Table heads={['#', t('common.title'), t('common.statusCol'), { text: t('inc.links'), num: true }]}>
                 {recent.map((i) => (
@@ -61,7 +64,7 @@ export function DashboardPage() {
                 ))}
               </Table>
             ) : <Empty>{t('dash.noIncidents')}</Empty>}
-          </Panel>
+          </Panel>}
 
           {staff && <Panel title={t('dash.top')}>
             {st.top_indicators.length ? (
@@ -92,7 +95,7 @@ export function DashboardPage() {
                 </Table>
               ) : <Empty>{t('dash.servicesEmpty')}</Empty>}
             </Panel>
-          ) : (
+          ) : can(user, 'requests.view') ? (
             <Panel title={staff ? t('dash.requests') : t('dash.myRequests')} right={<Link to="/requests">{t('common.all')} →</Link>}>
               {requests.data?.requests.length ? (
                 <Table heads={['#', t('reqs.request'), t('common.state')]}>
@@ -106,7 +109,7 @@ export function DashboardPage() {
                 </Table>
               ) : <Empty>{staff ? t('dash.noRequests') : <>{t('dash.noMyRequests')} <Link to="/requests">{t('dash.submit')}</Link></>}</Empty>}
             </Panel>
-          )}
+          ) : null}
         </div>
 
         <div className="grid">

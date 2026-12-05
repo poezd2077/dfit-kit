@@ -8,12 +8,29 @@ mod report_data;
 mod db;
 use db::*;
 pub use db::{connect, init_db, set_password, create_admin, claim_admin_email, retention_tick, retention_loop};
+mod audio;
+use audio::*;
+mod image_matches;
+use image_matches::*;
+mod evidence;
+use evidence::*;
+mod financial;
 mod indicators;
 use indicators::*;
 pub use indicators::{normalize, mask};
+mod agent_tools;
+use agent_tools::*;
+mod assistant;
+use assistant::*;
 mod services;
 use services::*;
 pub use services::{health_loop};
+mod access;
+use access::*;
+mod roles;
+use roles::*;
+mod permissions;
+use permissions::*;
 mod auth;
 use auth::*;
 pub use auth::{AuthUser, totp_code, totp_step_now};
@@ -28,8 +45,30 @@ mod notifications;
 use notifications::*;
 mod requests;
 use requests::*;
+mod faces;
+use faces::*;
+mod ocr;
+use ocr::*;
+mod semantic;
+use semantic::*;
+mod jobs;
+use jobs::*;
+pub use jobs::{job_loop, job_tick};
+mod schedules;
+use schedules::*;
+pub use schedules::{schedule_tick,schedule_loop};
+mod specialists;
+use specialists::*;
+mod agent;
+use agent::*;
+mod evaluation;
+use evaluation::*;
+mod ai;
+use ai::*;
 mod admin;
 use admin::*;
+mod graph_time;
+use graph_time::*;
 mod dashboard;
 use dashboard::*;
 mod analyzer;
@@ -44,7 +83,7 @@ use networks::*;
 pub use networks::{Analysis};
 
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -57,7 +96,7 @@ use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Req
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -93,7 +132,7 @@ const MAX_CANDIDATES: i64 = 5000;
 const MAX_GRAPH_ROWS: i64 = 5000;
 /// Сколько связей участвует в поиске сетей (Graph Engine).
 const MAX_NETWORK_EDGES: i64 = 100_000;
-const INDICATOR_TYPES: [&str; 7] = ["phone", "domain", "url", "email", "username", "name", "other"];
+const INDICATOR_TYPES: [&str; 12] = ["phone", "domain", "url", "email", "username", "name", "card", "iban", "bitcoin", "ethereum", "tron", "other"];
 /// Роли: admin — всё, включая сервисы и пользователей; investigator (следователь) —
 /// ведёт инциденты и рассматривает заявки; user — смотрит и подаёт заявки.
 const ROLES: [&str; 3] = ["admin", "investigator", "user"];
@@ -106,6 +145,7 @@ const NOW_EPOCH: &str = "extract(epoch from now())::bigint";
 
 #[derive(Clone)]
 pub struct AppState {
+    agent_tool_slots: Arc<tokio::sync::Semaphore>,
     db: PgPool,
     http: reqwest::Client,
     /// Общий токен ядра и сервисов. Пустой — внутреннее API закрыто.
@@ -135,10 +175,12 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: PgPool, service_token: String) -> Self {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
             .expect("HTTP-клиент");
         Self {
+            agent_tool_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             db,
             http,
             service_token: Arc::new(service_token),
@@ -343,10 +385,25 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/requests", get(list_requests).post(create_request))
         .route("/requests/{id}/accept", post(accept_request))
         .route("/requests/{id}/reject", post(reject_request))
+        .route("/departments", get(departments).post(create_department))
+        .route("/departments/{id}", put(update_department))
+        .route("/users/{id}/department", patch(set_department))
+        .route("/incidents/{id}/assignment", patch(assign_incident))
+        .route("/requests/{id}/assignment", patch(assign_request))
+        .route("/roles", get(list_roles).post(create_role))
+        .route("/roles/{id}", put(update_role).delete(delete_role))
+        .route("/permissions", get(permission_catalog))
+        .route("/users/{id}/permissions", get(get_user_permissions).put(set_user_permissions))
         .route("/users", get(list_users))
         .route("/users/{id}", patch(set_role))
         .route("/incidents/{id}/indicators", post(add_indicator))
+        .route("/assistant/tools", get(list_agent_tools).post(call_agent_tool))
+        .route("/assistant/threads", get(assistant_threads).post(create_assistant_thread))
+        .route("/assistant/threads/{id}", get(assistant_messages).delete(delete_assistant_thread))
+        .route("/assistant/threads/{id}/messages", post(send_assistant))
         .route("/services", get(list_services).post(register_service))
+        .route("/services/{id}", put(update_service).delete(delete_service))
+        .route("/services/{id}/logs", get(service_logs))
         .route("/audit", get(list_audit))
         .route("/audit/verify", get(verify_audit))
         .route("/stats", get(stats))
@@ -362,8 +419,44 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/settings/collector", get(get_collector_settings).put(set_collector_settings))
         .route("/version", get(version))
         .route("/collector/run", post(run_collector))
+        .route("/incidents/{id}/evidence", get(list_evidence))
+        .route("/incidents/{id}/evidence/{eid}/download", get(download_evidence))
+        .route("/incidents/{id}/evidence/{eid}/manifest.json", get(evidence_manifest))
+        .route("/incidents/{id}/evidence/{eid}/verify", post(verify_evidence))
+        .route("/ocr/capabilities", get(ocr_capabilities))
+        .route("/incidents/{id}/ocr/apply", post(ocr_apply))
+        .route("/jobs", get(list_jobs))
+        .route("/jobs/{id}", get(get_job))
+        .route("/jobs/{id}/cancel", post(cancel_job))
+        .route("/incidents/{id}/images", get(image_status).post(prepare_images))
+        .route("/incidents/{id}/evidence/{eid}/image-matches", get(exact_image_matches).post(start_image_search))
+        .route("/audio/capabilities", get(audio_capabilities))
+        .route("/incidents/{id}/evidence/{eid}/audio", get(list_audio).post(start_audio))
+        .route("/incidents/{id}/evidence/{eid}/audio/{tid}", put(review_audio))
+        .route("/incidents/{id}/evidence/{eid}/audio/{tid}/apply", post(apply_audio))
+        .route("/settings/semantic", get(get_embedding_settings).put(set_embedding_settings))
+        .route("/incidents/{id}/similar", get(semantic_status).post(start_semantic))
+        .route("/incidents/{id}/similar/index", post(start_semantic_index))
+        .route("/settings/jobs", get(get_job_limits).put(set_job_limits))
+        .route("/settings/schedules", get(get_schedule_policy).put(set_schedule_policy))
+        .route("/schedules", get(list_schedules).post(create_schedule))
+        .route("/schedules/{id}", get(get_schedule).put(toggle_schedule).delete(delete_schedule))
+        .route("/specialists/plans", get(list_specialists).post(create_specialist))
+        .route("/specialists/plans/{pid}", get(get_specialist))
+        .route("/specialists/plans/{pid}/run", post(start_specialist))
+        .route("/specialists/plans/{pid}/review", post(review_specialist))
+        .route("/specialists/plans/{pid}/jobs/{jid}/export/{format}", get(export_specialist))
+        .route("/incidents/{id}/agent", get(list_agent).post(create_agent))
+        .route("/incidents/{id}/agent/{pid}", get(get_agent))
+        .route("/incidents/{id}/agent/{pid}/run", post(start_agent))
+        .route("/incidents/{id}/agent/{pid}/decisions", post(decide_agent))
+        .route("/settings/ai/evaluation", get(get_evaluation).post(start_evaluation))
+        .route("/settings/ai/models", get(get_model_management).post(start_model_action))
+        .route("/settings/ai", get(get_ai_settings).put(set_ai_settings))
+        .route("/settings/osint/diagnostics", post(osint_diagnostics))
         .route("/settings/osint", get(get_osint_settings).patch(set_osint_settings))
         .route("/extract", post(extract_indicators))
+        .route("/graph/timeline", get(graph_timeline))
         .route("/graph", get(graph))
         .route("/networks", get(list_networks))
         .route("/networks/{id}", get(get_network))
@@ -371,20 +464,31 @@ pub fn build_app(state: AppState, web_dir: &str) -> Router {
         .route("/internal/services/register", post(internal_register))
         .route("/internal/collector/config", get(internal_collector_config))
         .route("/internal/findings", post(internal_findings))
-        .fallback(api_not_found);
+        .fallback(api_not_found)
+        .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10)))
+        .route("/incidents/{id}/ai/analyze", post(analyze_complaint)
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(130))))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY))
+        .route("/incidents/{id}/ocr", post(ocr_extract)
+            .layer::<_, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024))
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(70))))
+        .route("/incidents/{id}/faces/detect", post(detect_faces)
+            .layer::<_, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024))
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(40))))
+        .route("/incidents/{id}/faces/redact", post(redact_faces)
+            .layer::<_, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024))
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(40))))
+        .route("/incidents/{id}/evidence/upload", post(upload_evidence)
+            .layer::<_, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024))
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(20))));
     Router::new()
         .nest("/api/v1", api)
         .fallback_service(ServeDir::new(web_dir))
-        .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(security_header("content-security-policy", CSP))
         .layer(security_header("x-content-type-options", "nosniff"))
         .layer(security_header("x-frame-options", "DENY"))
         .layer(security_header("referrer-policy", "no-referrer"))
         .layer(security_header("permissions-policy", "camera=(), microphone=(), geolocation=()"))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(10),
-        ))
         .with_state(state)
 }
 

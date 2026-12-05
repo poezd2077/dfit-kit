@@ -1,9 +1,12 @@
+import SpecialistAgent from '../SpecialistAgent';
+import { can } from '../permissions';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { download, get } from '../api';
 import { useAuth } from '../auth';
 import { useToast } from '../toast';
+import InstructionTemplates from '../InstructionTemplates';
 import GraphMode from '../GraphMode';
 import type { NetworkDetail } from '../types';
 import { ErrorPanel, IndicatorLink, Loading, Panel, StatusTag, Table, TypeTag } from '../ui';
@@ -27,7 +30,7 @@ export default function NetworkPage() {
         <h1 className="wrap"><span className="net-dot" style={{ background: networkColor(net.id) }} />{net.title}</h1>
         <span className="tag hit">{t('net.incidents')}: {net.incidents}</span>
         <span className="tag open">{t('net.open')}: {net.open}</span>
-        {isStaff(user?.role) && (
+        {can(user, 'reports.export') && (
           <span className="head-actions">
             <button className="ghost" onClick={() => void download(`/networks/${id}/report.pdf`, `network-${id}.pdf`).catch(toast.error)}>{t('cases.pdf')}</button>
           </span>
@@ -42,6 +45,8 @@ export default function NetworkPage() {
       )}
       <div className="grid g2" style={{ marginTop: summary ? 12 : 0 }}>
         <div className="grid">
+          {can(user,'specialists.network') && <SpecialistAgent key={'network-agent-'+net.id} topic="network" targetId={net.id} records={incidents.map(i=>({id:i.id,label:i.title}))}/>}
+          {isStaff(user?.role) && !user?.must_enroll_2fa && <InstructionTemplates key={net.id} context="network" id={net.id} />}
           <Panel title={t('net.indicators')} right={indicators.length}>
             <Table heads={[t('common.typeCol'), t('common.value'), { text: t('net.incidents'), num: true },
               ...(scored ? [{ text: t('net.weight'), num: true }] : [])]}>
@@ -78,7 +83,7 @@ export default function NetworkPage() {
             </div>
           </Panel>
         </div>
-        <Panel title={t('net.graph')} right={<Link to={'/graph?net=' + net.id}>{t('inc.wholeGraph')} →</Link>}>
+        <Panel title={t('net.graph')} right={<Link to={'/graph?net=' + net.id}>{t('graphTime.open')} →</Link>}>
           <GraphMode key={id} data={graph} size="mid" />
           {graph.truncated && <div className="note" role="status">{t('graph.truncated')}</div>}
         </Panel>

@@ -16,17 +16,17 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(self.kinds(text), [
             ("url", "https://secure-bank.test/app?id=5"),
             ("email", "help@secure-bank.test"),
-            ("other", "карта 4276 **** 0001"),
+            ("card", "4276160000000001"),
             ("phone", "+77771234567"),
             ("phone", "+77015550011"),
             ("username", "@bank_support_kz"),
             ("domain", "bank-help.kz"),
         ])
 
-    def test_card_is_never_returned_in_full(self):
+    def test_card_keeps_full_value_for_exact_matching(self):
         found = a.extract("карта 4276160000000001")
-        self.assertEqual([i["value"] for i in found], ["карта 4276 **** 0001"])
-        self.assertNotIn("4276160000000001", str(found))
+        self.assertEqual([i["value"] for i in found], ["4276160000000001"])
+        self.assertEqual(found[0]["type"], "card")
 
     def test_random_16_digits_are_not_a_card(self):
         self.assertEqual(self.kinds("заказ 1234567812345678"), [])
@@ -46,6 +46,17 @@ class ExtractTest(unittest.TestCase):
     def test_phone_formats(self):
         for raw in ["+7 777 123 45 67", "87771234567", "8-777-123-45-67", "7 (777) 1234567"]:
             self.assertEqual(self.kinds("тел " + raw), [("phone", "+77771234567")], raw)
+    def test_payment_accounts_are_typed_and_not_treated_as_phones(self):
+        text = 'Карта 3782 822463 10005; IBAN kz86 125k zt50 0410 0100; TRON TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL; ETH 0x5AEDA56215b167893e80B4fE645BA6d5Bab767DE'
+        found = self.kinds(text)
+        self.assertIn(('card', '378282246310005'), found)
+        self.assertIn(('iban', 'KZ86125KZT5004100100'), found)
+        self.assertIn(('tron', 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL'), found)
+        self.assertIn(('ethereum', '0x5AEDA56215b167893e80B4fE645BA6d5Bab767DE'), found)
+        self.assertFalse(any(kind == 'phone' for kind, _ in found))
+        self.assertEqual(self.kinds('карта 0000000000000000'), [])
+        self.assertEqual(self.kinds('счёт KZ86125KZT5004100101'), [])
+
 
 
 class MarkersTest(unittest.TestCase):

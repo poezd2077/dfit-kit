@@ -5,7 +5,7 @@ import { post } from './api';
 import { useToast } from './toast';
 import { useTranslation } from 'react-i18next';
 import type { CaseInput, Extracted, IncidentStatus, IndicatorInput, IndicatorType, Priority, RequestStatus, ServiceStatus } from './types';
-import { INDICATOR_TYPES, indicatorPath } from './util';
+import { INDICATOR_TYPES, FINANCIAL_TYPES, indicatorPath } from './util';
 
 export function Panel({ title, right, flush = true, children }: { title: ReactNode; right?: ReactNode; flush?: boolean; children: ReactNode }) {
   return (
@@ -84,12 +84,13 @@ export function IndicatorRows({ rows, onChange }: { rows: Row[]; onChange: (rows
               {INDICATOR_TYPES.map((k) => <option key={k} value={k}>{t('type.' + k)}</option>)}
             </select>
           </div>
-          <input aria-label={t('form.indicatorValue')} placeholder={EXAMPLES[r.type] ?? ''} value={r.value}
+          <input aria-label={t('form.indicatorValue')} placeholder={FINANCIAL_TYPES.includes(r.type) ? t('financial.' + r.type) : EXAMPLES[r.type] ?? ''} value={r.value}
             onChange={(e) => set(r.key, { value: e.target.value })} />
           <button type="button" className="ghost fit" aria-label={t('form.removeRow')}
             onClick={() => onChange(rows.filter((x) => x.key !== r.key))}>✕</button>
         </div>
       ))}
+      {rows.some((r) => FINANCIAL_TYPES.includes(r.type)) && <p className="note">{t('financial.note')}</p>}
     </div>
   );
 }

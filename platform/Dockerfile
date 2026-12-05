@@ -4,11 +4,12 @@ WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-fund --no-audit
 COPY frontend ./
+COPY permissions.json /permissions.json
 RUN npm run build
 
 FROM rust:1-slim AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock permissions.json ./
 COPY core core
 COPY services services
 RUN cargo build --release --workspace

@@ -1,3 +1,5 @@
+import RecordAssignment from '../RecordAssignment';
+import { can } from '../permissions';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -10,6 +12,7 @@ import { CaseForm, Dash, Empty, ErrorPanel, Loading, PageHead, Panel, RequestTag
 import { incidentPath, isStaff } from '../util';
 
 function PendingRequest({ r, staff }: { r: RequestRow; staff: boolean }) {
+  const { user } = useAuth();
   const { t } = useTranslation();
   const toast = useToast();
   const navigate = useNavigate();
@@ -39,12 +42,13 @@ function PendingRequest({ r, staff }: { r: RequestRow; staff: boolean }) {
           ? r.indicators.map((i, n) => <div key={n}><TypeTag type={i.type} /> <span className="mono wrap">{i.value}</span></div>)
           : <Dash />}
       </div>
+      {can(user,'requests.assign') && <RecordAssignment id={r.id} kind="requests" assignee={r.assignee_id??null} department={r.department_id??null}/>}
       {staff && (
         <div className="row" style={{ marginTop: 10 }}>
-          <button className="fit" disabled={busy} onClick={() => void accept()}>{t('reqs.accept')}</button>
-          <input placeholder={t('reqs.rejectReason')} aria-label={t('reqs.rejectReason') + ' #' + r.id} maxLength={1000}
-            value={why} onChange={(e) => setWhy(e.target.value)} />
-          <button className="ghost fit" disabled={busy} onClick={() => void reject()}>{t('reqs.reject')}</button>
+          {can(user, 'requests.accept') && <button className="fit" disabled={busy} onClick={() => void accept()}>{t('reqs.accept')}</button>}
+          {can(user, 'requests.reject') && <input placeholder={t('reqs.rejectReason')} aria-label={t('reqs.rejectReason') + ' #' + r.id} maxLength={1000}
+            value={why} onChange={(e) => setWhy(e.target.value)} />}
+          {can(user, 'requests.reject') && <button className="ghost fit" disabled={busy} onClick={() => void reject()}>{t('reqs.reject')}</button>}
         </div>
       )}
     </div>
@@ -75,10 +79,10 @@ export function RequestsPage() {
     <div>
       <PageHead title={staff ? t('reqs.title') : t('reqs.mine')} />
       <div className="grid g23">
-        <Panel title={t('reqs.submitTitle')} flush={false}>
+        {can(user, 'requests.create') && <Panel title={t('reqs.submitTitle')} flush={false}>
           <p className="note" style={{ margin: '0 0 10px' }}>{t('reqs.hint')}</p>
           <CaseForm submitLabel={t('reqs.send')} onSubmit={submit} />
-        </Panel>
+        </Panel>}
         <div className="grid">
           <Panel title={staff ? t('reqs.queue') : t('reqs.myQueue')} right={pending.length}>
             {pending.length

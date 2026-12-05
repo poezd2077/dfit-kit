@@ -87,6 +87,48 @@ services:
       TIP_CORE_URL: http://core:8080
       TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
 
+  ollama:
+    profiles: ["ai"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports: ["127.0.0.1:11434:11434"]
+    volumes: ["ollama:/root/.ollama"]
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    mem_limit: 4g
+    cpus: 4
+
+  llm:
+    profiles: ["app"]
+    build: services/llm
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8107
+      SERVICE_URL: http://llm:8107
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+      TIP_OLLAMA_URL: ${TIP_OLLAMA_URL:-http://ollama:11434}
+      LLM_NUM_THREADS: ${LLM_NUM_THREADS:-2}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_OLLAMA_MODELS_DIR: ${LLM_OLLAMA_MODELS_DIR:-}
+
+  ocr:
+    profiles: ["app"]
+    build: services/ocr
+    volumes:
+      - ./data/audio-model:/models/whisper:ro
+    restart: unless-stopped
+    depends_on: [core]
+    environment:
+      SERVICE_ADDR: 0.0.0.0:8108
+      SERVICE_URL: http://ocr:8108
+      TIP_WHISPER_MODEL_DIR: /models/whisper
+      TIP_CORE_URL: http://core:8080
+      TIP_SERVICE_TOKEN: ${TIP_SERVICE_TOKEN:?}
+
   osint:
     profiles: ["app"]
     build: services/osint
@@ -142,4 +184,5 @@ services:
     cap_add: [CHOWN, SETGID, SETUID]
 
 volumes:
+  ollama:
   pgdata:

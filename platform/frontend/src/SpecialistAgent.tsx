@@ -1,0 +1,50 @@
+import {ScheduleCreator} from './Schedules';
+import {useEffect,useState} from 'react';
+import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {useTranslation} from 'react-i18next';
+import {Link} from 'react-router-dom';
+import {get,post,download} from './api';
+import {Panel} from './ui';
+import {useAuth} from './auth';
+import {can} from './permissions';
+import {LANGUAGES} from './i18n';
+type Topic='network'|'collector'|'report';
+type Plan={id:number;topic:Topic;target_id:number;record_ids:number[];tools:string[];language:string;model:string;source_hash:string;expired:boolean;expires_at:string;created_at:string};
+type Source={id:string;record_id?:number;tool:string;text:string};
+type Statement={text:string;source:string;quote:string};
+type Result={stale?:boolean;plan_id:number;model:string;model_digest:string;sources:Source[];result:{facts:Statement[];hypotheses:Statement[];next_steps:Statement[];limitations:string[]};review:{decision:string;created_at:string}|null};
+type Job={id:number;plan_id:number;state:string;result:Result|null;error:{message:string}|null};
+export default function SpecialistAgent({topic,targetId,records}:{topic:Topic;targetId:number;records:{id:number;label:string}[]}){
+ const {t,i18n}=useTranslation(),{user}=useAuth(),qc=useQueryClient();const [open,setOpen]=useState(false);const [picked,setPicked]=useState<number[]>(topic==='report'?[targetId]:[]);const [filter,setFilter]=useState('');const [tools,setTools]=useState<string[]>([]);const [language,setLanguage]=useState(i18n.language);const [selected,setSelected]=useState<number|null>(null);const [jobId,setJobId]=useState<number|null>(null);const [confirmed,setConfirmed]=useState(false);const [checked,setChecked]=useState(false);const [sending,setSending]=useState(false);const [error,setError]=useState('');
+ const list=useQuery({queryKey:['specialist-plans',topic,targetId],queryFn:()=>get<{plans:Plan[]}>(`/specialists/plans?topic=${topic}&target_id=${targetId}`),enabled:open});
+ const pid=selected??list.data?.plans?.[0]?.id;
+ const plan=useQuery({queryKey:['specialist-plan',pid],queryFn:()=>get<{plan:Plan;stale:boolean;sources:Source[]|null;journal:{action:string;job_id:number|null;created_at:string}[]}>(`/specialists/plans/${pid}`),enabled:open&&!!pid});
+ const history=useQuery({queryKey:['specialist-jobs',pid],queryFn:()=>get<{jobs:Job[]}>(`/jobs?kind=specialist_agent&mine=true&plan_id=${pid}`),enabled:open&&!!pid,refetchInterval:open&&pid?3000:false});
+ const jid=jobId??history.data?.jobs?.[0]?.id;
+ const job=useQuery({queryKey:['specialist-job',jid],queryFn:()=>get<{job:Job}>(`/jobs/${jid}`),enabled:open&&!!jid,refetchInterval:q=>open&&['queued','running','cancel_requested'].includes(q.state.data?.job.state??'queued')?1500:false});
+ const p=plan.data?.plan,detail=job.data?.job,result=detail?.result;const busy=sending||['queued','running','cancel_requested'].includes(detail?.state??'');const stale=plan.data?.stale||result?.stale;
+ useEffect(()=>{setChecked(false);if(detail&&['succeeded','failed','cancelled','interrupted'].includes(detail.state))void qc.invalidateQueries({queryKey:['specialist-plan',pid]});},[detail?.state,jid,pid,qc]);
+ const execute=async(fn:()=>Promise<void>)=>{setSending(true);setError('');try{await fn();}catch(e){setError((e as Error).message);}finally{setSending(false);}};
+ const choose=records.filter(r=>!filter||`${r.id} ${r.label}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase())).slice(0,50);
+ const availableTools=topic==='report'?['timeline',...(can(user,'evidence.view')?['evidence']:[]),...(can(user,'osint.run')?['saved_osint']:[])]:[];
+ const statements=(items:Statement[])=>items.length?<ul>{items.map((s,i)=><li key={i}><span className="wrap">{s.text}</span><p className="note wrap pre">[{s.source}] «{s.quote}»</p></li>)}</ul>:<p>—</p>;
+ return <Panel title={t('specialists.titles.'+topic)} flush={false}><p className="note">{t('specialists.notes.'+topic)}</p><details onToggle={e=>setOpen(e.currentTarget.open)}><summary>{t('specialists.open')}</summary>
+ {(list.error||plan.error||history.error||job.error||error)&&<p role="alert">{list.error?.message??plan.error?.message??history.error?.message??job.error?.message??error}</p>}
+ <form onSubmit={e=>{e.preventDefault();void execute(async()=>{const v=await post<{plan_id:number}>('/specialists/plans',{topic,target_id:targetId,record_ids:picked,language,tools});setSelected(v.plan_id);setJobId(null);setConfirmed(false);setChecked(false);await list.refetch();});}}>
+ {topic!=='report'&&<><label>{t('specialists.filter')}<input value={filter} onChange={e=>setFilter(e.target.value)}/></label><p>{t('specialists.selection',{n:picked.length,total:records.length})}</p><div className="specialist-choices">{choose.map(r=><label className="agent-check" key={r.id}><input type="checkbox" checked={picked.includes(r.id)} disabled={busy||(!picked.includes(r.id)&&picked.length>=10)} onChange={e=>setPicked(e.target.checked?[...picked,r.id]:picked.filter(id=>id!==r.id))}/><span className="wrap">#{r.id} · {r.label}</span></label>)}</div><p className="note">{t('specialists.choiceLimit')}</p></>}
+ <label>{t('agent.language')}<select aria-label={t('agent.language')} disabled={busy} value={language} onChange={e=>setLanguage(e.target.value)}>{LANGUAGES.map(l=><option value={l.code} key={l.code}>{l.label}</option>)}</select></label>
+ {availableTools.map(tool=><label className="agent-check" key={tool}><input type="checkbox" disabled={busy} checked={tools.includes(tool)} onChange={e=>setTools(e.target.checked?[...tools,tool]:tools.filter(s=>s!==tool))}/>{t('specialists.tools.'+tool)}</label>)}
+ <button disabled={busy||!picked.length||picked.length>10}>{t('agent.plan')}</button></form>
+ <label>{t('agent.plans')}<select aria-label={t('agent.plans')} value={pid??''} onChange={e=>{setSelected(e.target.value?Number(e.target.value):null);setJobId(null);setConfirmed(false);setChecked(false);}}><option value="">—</option>{list.data?.plans?.map(p=><option key={p.id} value={p.id}>#{p.id} · {p.created_at} UTC</option>)}</select></label>
+ {p&&<article><h4>{t('agent.planTitle',{id:p.id})}</h4><p>{t('agent.model')}: <span className="mono wrap">{p.model}</span> · {p.language}</p><p>{t('specialists.records')}: {p.record_ids.map(id=>'#'+id).join(', ')}</p><ol><li>{t('specialists.steps.'+p.topic)}</li>{p.tools.map(tool=><li key={tool}>{t('specialists.tools.'+tool)}</li>)}<li>{t('agent.synthesize')}</li><li>{t('specialists.manualReview')}</li></ol><p className="note">{t('specialists.budget',{tokens:p.topic==='report'?2400:1800})} · {t('agent.expires',{at:p.expires_at})}</p>
+ {(stale||p.expired)&&<p role="alert">{t('agent.stale')}</p>}
+ <details><summary>{t('agent.sources')}</summary>{plan.data?.sources?.map(s=><article key={s.id}><strong>{s.id} · {t('specialists.tools.'+s.tool)}</strong><pre className="wrap">{s.text}</pre></article>)}</details>
+ <label className="agent-check"><input type="checkbox" checked={confirmed} disabled={busy||!!stale||p.expired} onChange={e=>setConfirmed(e.target.checked)}/>{t('agent.confirm')}</label><div className="actions"><button disabled={busy||!confirmed||!!stale||p.expired} onClick={()=>void execute(async()=>{const v=await post<{job_id:number}>(`/specialists/plans/${p.id}/run`,{source_hash:p.source_hash});setJobId(v.job_id);setConfirmed(false);await plan.refetch();await history.refetch();})}>{t('agent.run')}</button><button className="ghost" disabled={sending} onClick={()=>{void plan.refetch();void job.refetch();void history.refetch();}}>{t('jobs.refresh')}</button></div>
+ <ScheduleCreator kind="specialist_agent" sourcePlanId={p.id}/><details><summary>{t('agent.journal')}</summary>{plan.data?.journal.map((e,i)=><p key={i}>{e.created_at} UTC · {t('specialists.events.'+e.action)}{e.job_id&&` · #${e.job_id}`}</p>)}</details></article>}
+ {detail&&<p role="status">#{detail.id} · {t('jobs.states.'+detail.state)} · <Link to="/jobs">{t('jobs.title')}</Link></p>}{detail?.error&&<p role="alert">{detail.error.message}</p>}
+ {p&&detail?.plan_id===p.id&&result&&!stale&&<article><p className="note">{t('specialists.reviewNote')}</p><p className="mono wrap">{result.model} · {result.model_digest}</p><h4>{t('agent.facts')}</h4>{statements(result.result.facts)}<h4>{t('agent.hypotheses')}</h4>{statements(result.result.hypotheses)}<h4>{t('agent.next')}</h4>{statements(result.result.next_steps)}<h4>{t('agent.limitations')}</h4><ul>{result.result.limitations.map((s,i)=><li key={i}>{s}</li>)}</ul>
+ {result.review?<p role="status">{t('specialists.decisions.'+result.review.decision)} · {result.review.created_at} UTC</p>:can(user,'specialists.review')&&<><label className="agent-check"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>{t('specialists.checked')}</label><div className="actions">{['approve','dismiss'].map(decision=><button key={decision} disabled={sending||!checked} className={decision==='dismiss'?'ghost':''} onClick={()=>void execute(async()=>{await post(`/specialists/plans/${p.id}/review`,{job_id:detail.id,decision});setChecked(false);await job.refetch();await plan.refetch();})}>{t('specialists.buttons.'+decision)}</button>)}</div></>}
+ <div className="actions"><button className="ghost" disabled={sending||result.review?.decision!=='approve'} onClick={()=>void execute(()=>download(`/specialists/plans/${p.id}/jobs/${detail.id}/export/json`,`specialist-${detail.id}.json`))}>{t('evaluation.download')}</button>{p.topic==='report'&&<button disabled={sending||result.review?.decision!=='approve'} onClick={()=>void execute(()=>download(`/specialists/plans/${p.id}/jobs/${detail.id}/export/pdf`,`ai-report-${detail.id}.pdf`))}>{t('specialists.pdf')}</button>}</div></article>}
+ {pid&&<label>{t('agent.runs')}<select aria-label={t('agent.runs')} value={jid??''} onChange={e=>{setJobId(e.target.value?Number(e.target.value):null);setChecked(false);}}><option value="">—</option>{history.data?.jobs?.map(j=><option key={j.id} value={j.id}>#{j.id} · {t('jobs.states.'+j.state)}</option>)}</select></label>}
+ </details></Panel>;
+}

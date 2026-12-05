@@ -19,13 +19,14 @@ let onUnauthorized: () => void = () => {};
 /** Что делать, если ядро ответило 401 на запрос вошедшего пользователя (сессия истекла). */
 export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn; };
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { ...HEADERS };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+export async function api<T>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+  const headers: Record<string, string> = { ...HEADERS, ...extraHeaders };
+  const binary = body instanceof Blob;
+  if (body !== undefined) headers['Content-Type'] = binary ? body.type : 'application/json';
   let res: Response;
   let data: { success?: boolean; error?: { code: string; message: string } };
   try {
-    res = await fetch(BASE + path, { method, headers, credentials: 'same-origin', body: body !== undefined ? JSON.stringify(body) : undefined });
+    res = await fetch(BASE + path, { method, headers, credentials: 'same-origin', body: binary ? body : body !== undefined ? JSON.stringify(body) : undefined });
     data = await res.json();
   } catch {
     throw new ApiError('core_unreachable', 0, 'network');
@@ -39,6 +40,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 
 export const get = <T,>(path: string) => api<T>('GET', path);
 export const post = <T,>(path: string, body?: unknown) => api<T>('POST', path, body ?? {});
+export const postFile = <T,>(path: string, file: Blob) => api<T>('POST', path, file);
 export const patch = <T,>(path: string, body: unknown) => api<T>('PATCH', path, body);
 export const put = <T,>(path: string, body: unknown) => api<T>('PUT', path, body);
 export const del = <T,>(path: string) => api<T>('DELETE', path);
@@ -82,4 +84,40 @@ export async function download(path: string, filename: string): Promise<void> {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Обработанная локально копия изображения, без сохранения исходного имени файла. */
+export async function postRedactedImage(path: string, file: Blob, regions: number[][], mode: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, { method: 'POST', credentials: 'same-origin', body: file,
+      headers: { ...HEADERS, 'Content-Type': file.type, 'X-Face-Regions': JSON.stringify(regions), 'X-Face-Mode': mode } });
+  } catch { throw new ApiError('core_unreachable', 0, 'network'); }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401 && signedIn) onUnauthorized();
+    throw new ApiError(data.error?.message ?? 'Ошибка ' + response.status, response.status, data.error?.code ?? 'error');
+  }
+  if (response.headers.get('Content-Type') !== 'image/png') throw new ApiError('Неверный формат изображения', 502, 'invalid_result');
+  return response.blob();
+}
+
+/** Метаданные кодируются отдельно от оригинальных байтов; имя не используется как путь. */
+export function postEvidence<T>(path: string, file: File, metadata: { source: string; source_url: string | null; received_date: string }): Promise<T> {
+  const bytes = new TextEncoder().encode(JSON.stringify({ filename: file.name, ...metadata }));
+  const encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  return api<T>('POST', path, new Blob([file], { type: 'application/octet-stream' }), { 'X-Evidence-Metadata': encoded });
+}
+
+/** Проверенный архивный файл для прослушивания; не сохраняется в хранилище браузера. */
+export async function getAudioFile(path: string): Promise<Blob> {
+  const response = await fetch(BASE + path, {credentials:'same-origin',headers:HEADERS,cache:'no-store'});
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (response.status===401&&signedIn) onUnauthorized();
+    throw new ApiError(data.error?.message??'Ошибка '+response.status,response.status,data.error?.code??'error');
+  }
+  const blob=await response.blob();
+  if (!blob.size||blob.size>5*1024*1024) throw new ApiError('Неверный размер аудио',502,'invalid_audio');
+  return blob;
 }

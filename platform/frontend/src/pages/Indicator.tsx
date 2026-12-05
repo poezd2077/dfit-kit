@@ -1,3 +1,4 @@
+import { can } from '../permissions';
 import { lazy, Suspense, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -11,7 +12,7 @@ import { IndicatorOsintPanel, OSINT_TYPES } from '../IndicatorOsint';
 import { UsernamePanel } from '../UsernameOsint';
 import { UsernameCandidatesPanel } from '../UsernameCandidates';
 import { sourceLabel } from './Findings';
-import { around, incidentPath, indicatorNodeId, isStaff } from '../util';
+import { around, incidentPath, indicatorNodeId } from '../util';
 
 const GraphView = lazy(() => import('../GraphView'));
 
@@ -97,7 +98,7 @@ export function IndicatorPage() {
                   <p className="note">{t('an.fetched', { who: e.fetched_by ?? '—', when: e.fetched_at })}</p>
                 </>
               ) : <p className="dim" style={{ marginTop: 0 }}>{t('an.notChecked')}</p>}
-              {isStaff(user?.role) && (
+              {can(user, 'osint.run') && (
                 <>
                   <div className="actions"><button className="ghost" disabled={checking} onClick={() => void check()}>{checking ? t('an.checking') : e ? t('an.recheck') : t('an.check')}</button></div>
                   <p className="note">{t('an.checkHint')}</p>
@@ -118,9 +119,9 @@ export function IndicatorPage() {
               </ul>
             </Panel>
           )}
-          {(type === 'name' || type === 'username') && <UsernameCandidatesPanel type={type} value={d.indicator.value} canCheck={isStaff(user?.role)} />}
-          {type === 'username' && <UsernamePanel value={d.indicator.value} data={d.username_osint} canCheck={isStaff(user?.role)} />}
-          {OSINT_TYPES.includes(type) && <IndicatorOsintPanel type={type} value={d.indicator.value} osint={d.osint} canCheck={isStaff(user?.role)} />}
+          {(type === 'name' || type === 'username') && <UsernameCandidatesPanel type={type} value={d.indicator.value} canCheck={can(user, 'osint.run')} />}
+          {can(user, 'osint.view') && type === 'username' && <UsernamePanel value={d.indicator.value} data={d.username_osint} canCheck={can(user, 'osint.run')} />}
+          {can(user, 'osint.view') && OSINT_TYPES.includes(type) && <IndicatorOsintPanel type={type} value={d.indicator.value} osint={d.osint} canCheck={can(user, 'osint.run')} />}
           <Panel title={t('ind.hash')} flush={false}><div className="mono wrap dim">{d.indicator.sha256}</div></Panel>
         </div>
         <Panel title={t('inc.neighborhood')} right={<Link to="/graph">{t('inc.wholeGraph')} →</Link>}>

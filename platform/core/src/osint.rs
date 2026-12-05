@@ -48,7 +48,9 @@ pub(crate) async fn load_username_osint(db: &PgPool, username: &str) -> Result<V
     .bind(username)
     .fetch_optional(db)
     .await?;
-    let job = mention_jobs().lock().unwrap().get(&format!("username:{username}")).cloned();
+    let mut job = mention_jobs().lock().unwrap().get(&format!("username:{username}")).cloned();
+    let queued:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='osint_username' AND payload->'input'->>'value'=$1 AND state IN ('queued','running','cancel_requested'))").bind(username).fetch_one(db).await?;
+    if queued {job=Some(None);}
     let mut out = json!({ "pending": matches!(job, Some(None)), "error": job.flatten(), "result": null, "checked_at": null, "checked_by": null });
     if let Some((result, at, by)) = row {
         out["result"] = serde_json::from_str(&result).unwrap_or(Value::Null);
@@ -59,16 +61,16 @@ pub(crate) async fn load_username_osint(db: &PgPool, username: &str) -> Result<V
 }
 
 /// Проверить ник из базы: на каких сайтах есть профиль с таким именем. Идёт в фоне.
-pub(crate) async fn username_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
-    user.require_staff()?;
+pub(crate) async fn username_check_now(State(st): State<AppState>, user: AuthUser, headers:HeaderMap, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
+    user.require_permission("osint.run")?;
     let nick = normalize("username", &o.value).map_err(ApiError::bad)?;
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = 'username' AND value = $1)")
+    let known: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM indicators x WHERE type='username' AND value=$1 AND {})",user.indicator_filter("x")))
         .bind(&nick)
         .fetch_one(&st.db)
         .await?;
     // Вариант ника, которого нет в базе, проверяется, только если он построен из ФИО или ника из базы.
     let derived = match (&known, &o.from_type, &o.from_value) {
-        (false, Some(ft), Some(fv)) => candidates_for(&st, ft, fv).await?.iter().any(|c| c["username"] == nick.as_str()),
+        (false, Some(ft), Some(fv)) => candidates_for(&st, ft, fv,&user).await?.iter().any(|c| c["username"] == nick.as_str()),
         _ => false,
     };
     if !known && !derived {
@@ -76,6 +78,10 @@ pub(crate) async fn username_check(State(st): State<AppState>, user: AuthUser, A
     }
     if service_url(&st, "osint-service").await.is_none() {
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен"));
+    }
+    if current_job_id().is_none(){
+        let (kind,value)=if known{("username".to_string(),nick.clone())}else{let k=o.from_type.clone().unwrap();let v=normalize(&k,o.from_value.as_deref().unwrap()).map_err(ApiError::bad)?;(k,v)};
+        return enqueue_osint(&st,&user,"osint_username",&kind,&value,&o,&headers).await;
     }
     let key = format!("username:{nick}");
     {
@@ -93,17 +99,19 @@ pub(crate) async fn username_check(State(st): State<AppState>, user: AuthUser, A
     audit(&mut db, Some(user.id), "osint.username", &note).await;
     drop(db);
     let (bg, who, n) = (st.clone(), user.id, nick.clone());
-    tokio::spawn(async move {
-        let failure = match call_service_within(&bg, "osint-service", "/username/check", &json!({ "username": n }), USERNAME_TIMEOUT).await {
-            None => Some("OSINT Service не ответил".to_string()),
-            Some(v) if v["errors"].as_array().is_some_and(|e| !e.is_empty()) => {
+    let _running=RunningMention(key.clone());
+    let failure_result:Result<Option<String>,ApiError>=async {
+        let failure = match job_service_call(&bg, "osint-service", "/username/check", &json!({ "username": n }), USERNAME_TIMEOUT).await {
+            Err(e) => Some(e.message),
+            Ok(v) if v["errors"].as_array().is_some_and(|e| !e.is_empty()) => {
                 Some(v["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; "))
             }
-            Some(v) => {
+            Ok(v) => {
                 // Кроме профилей Maigret — находки своих модулей OSINT Service (локальные файлы, соцсети).
                 let result = json!({ "profiles": v["profiles"], "sites_checked": v["sites_checked"], "limitations": v["limitations"],
                                      "findings": v.get("findings").cloned().unwrap_or(json!([])),
                                      "extra_errors": v.get("extra_errors").cloned().unwrap_or(json!([])) });
+                let _guard=job_guard(&bg).await?;
                 sqlx::query(
                     "INSERT INTO username_osint (username, result, checked_at, checked_by) VALUES ($1, $2, now(), $3)
                      ON CONFLICT (username) DO UPDATE SET result = excluded.result, checked_at = now(), checked_by = $3",
@@ -114,15 +122,17 @@ pub(crate) async fn username_check(State(st): State<AppState>, user: AuthUser, A
                 .execute(&bg.db)
                 .await
                 .err()
-                .map(|e| e.to_string())
+                .map(|_| "Не удалось сохранить результат проверки".to_string())
             }
         };
         let mut jobs = mention_jobs().lock().unwrap();
-        match failure {
-            Some(why) => { jobs.insert(key, Some(why)); }
+        match &failure {
+            Some(why) => { jobs.insert(key.clone(), Some(why.clone())); }
             None => { jobs.remove(&key); }
         }
-    });
+        Ok(failure)
+    }.await;
+    if let Some(why)=failure_result?{return Err(ApiError::new(StatusCode::BAD_GATEWAY,"osint_failed",why));}
     ok(json!({ "success": true, "started": true, "username": load_username_osint(&st.db, &nick).await? }))
 }
 
@@ -310,7 +320,9 @@ pub(crate) async fn load_osint(db: &PgPool, kind: &str, value: &str) -> Result<O
     .bind(value)
     .fetch_optional(db)
     .await?;
-    let job = mention_jobs().lock().unwrap().get(&job_key(kind, value)).cloned();
+    let mut job = mention_jobs().lock().unwrap().get(&job_key(kind, value)).cloned();
+    let queued:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='osint_mentions' AND payload->>'target_type'=$1 AND payload->>'target_value'=$2 AND state IN ('queued','running','cancel_requested'))").bind(kind).bind(value).fetch_one(db).await?;
+    if queued {job=Some(None);}
     // Поиск по кнопке запущен, а строки ещё нет (у ФИО нет разбора без поиска) — всё равно показываем «идёт поиск».
     let row = row.or_else(|| job.as_ref().map(|_| (None, None, None, None, None)));
     Ok(row.map(|(offline, offline_at, mentions, mentions_at, by)| {
@@ -325,7 +337,7 @@ pub(crate) async fn load_osint(db: &PgPool, kind: &str, value: &str) -> Result<O
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize,Serialize)]
 pub(crate) struct OsintIn {
     /// Тип индикатора: phone (по умолчанию), email или name. Для ника — свой маршрут.
     #[serde(rename = "type", default)]
@@ -339,12 +351,12 @@ pub(crate) struct OsintIn {
 }
 
 /// Варианты ников из ФИО или ника (username-generation-guide в OSINT Service). Только для значений из базы.
-pub(crate) async fn candidates_for(st: &AppState, kind: &str, value: &str) -> Result<Vec<Value>, ApiError> {
+pub(crate) async fn candidates_for(st: &AppState, kind: &str, value: &str,user:&AuthUser) -> Result<Vec<Value>, ApiError> {
     if kind != "name" && kind != "username" {
         return Err(ApiError::bad("Варианты ников строятся из ФИО или ника"));
     }
     let value = normalize(kind, value).map_err(ApiError::bad)?;
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = $1 AND value = $2)")
+    let known: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM indicators x WHERE type=$1 AND value=$2 AND {})",user.indicator_filter("x")))
         .bind(kind)
         .bind(&value)
         .fetch_one(&st.db)
@@ -367,12 +379,12 @@ pub(crate) struct CandidatesIn {
 
 /// Варианты ников с отметками: есть ли такой ник в базе и проверяли ли его через Maigret.
 pub(crate) async fn username_candidates(State(st): State<AppState>, user: AuthUser, ApiJson(c): ApiJson<CandidatesIn>) -> ApiResult {
-    user.require_staff()?;
-    let list = candidates_for(&st, &c.kind, &c.value).await?;
+    user.require_permission("osint.run")?;
+    let list = candidates_for(&st, &c.kind, &c.value,&user).await?;
     let mut out = Vec::new();
     for cand in list {
         let Some(nick) = cand["username"].as_str().map(String::from) else { continue };
-        let incidents: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT incident_id) FROM indicators WHERE type = 'username' AND value = $1")
+        let incidents: i64 = sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT incident_id) FROM indicators x WHERE type='username' AND value=$1 AND {}",user.indicator_filter("x")))
             .bind(&nick)
             .fetch_one(&st.db)
             .await?;
@@ -384,14 +396,14 @@ pub(crate) async fn username_candidates(State(st): State<AppState>, user: AuthUs
 
 /// Проверить номер, почту или ФИО сейчас (по кнопке следователя): разбор и поиск упоминаний.
 /// Проверяется только то, что есть в базе платформы.
-pub(crate) async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
-    user.require_staff()?;
-    let asked = o.kind.unwrap_or_else(|| "phone".into());
+pub(crate) async fn osint_check_now(State(st): State<AppState>, user: AuthUser, headers:HeaderMap, ApiJson(o): ApiJson<OsintIn>) -> ApiResult {
+    user.require_permission("osint.run")?;
+    let asked = o.kind.clone().unwrap_or_else(|| "phone".into());
     if asked != "url" && !OSINT_TYPES.contains(&asked.as_str()) {
         return Err(ApiError::bad("Проверяются номера, почта, ФИО, сайты и ссылки; для ника — своя кнопка"));
     }
     let asked_value = normalize(&asked, &o.value).map_err(ApiError::bad)?;
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM indicators WHERE type = $1 AND value = $2)")
+    let known: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM indicators x WHERE type=$1 AND value=$2 AND {})",user.indicator_filter("x")))
         .bind(&asked)
         .bind(&asked_value)
         .fetch_one(&st.db)
@@ -399,11 +411,13 @@ pub(crate) async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJ
     if !known {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Этого значения нет в базе: проверяется только то, что есть в инцидентах"));
     }
+    if current_job_id().is_none(){if service_url(&st,"osint-service").await.is_none(){return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"unavailable","OSINT Service недоступен"));}return enqueue_osint(&st,&user,"osint_mentions",&asked,&asked_value,&o,&headers).await;}
     let (kind, phone) = osint_target(&asked, &asked_value).ok_or_else(|| ApiError::bad("Нечего проверять"))?;
     let unavailable = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "OSINT Service недоступен");
     if OSINT_ANALYZE_TYPES.contains(&kind.as_str()) {
         let body = json!({ "type": kind, "value": phone });
-        let v = call_service_within(&st, "osint-service", "/indicator/analyze", &body, Duration::from_secs(20)).await.ok_or_else(unavailable)?;
+        let v = job_service_call(&st, "osint-service", "/indicator/analyze", &body, Duration::from_secs(20)).await?;
+        let _guard=job_guard(&st).await?;
         store_offline(&st.db, &kind, &phone, &osint_result(&v), Some(user.id)).await?;
     } else if service_url(&st, "osint-service").await.is_none() {
         return Err(unavailable());
@@ -422,30 +436,33 @@ pub(crate) async fn osint_check(State(st): State<AppState>, user: AuthUser, ApiJ
     // Поиск упоминаний — в фоне; страница индикатора покажет результат, когда он будет готов.
     let (bg, who, ph, k) = (st.clone(), user.id, phone.clone(), kind.clone());
     let body = mentions_body(&st.db, &kind, &phone).await?;
-    tokio::spawn(async move {
-        let failure = match call_service_within(&bg, "osint-service", "/indicator/mentions", &body, OSINT_MENTIONS_TIMEOUT).await {
-            None => Some("OSINT Service не ответил".to_string()),
-            Some(v) => match mentions_skipped(&v) {
+    let _running=RunningMention(key.clone());
+    let failure_result:Result<Option<String>,ApiError>=async {
+        let failure = match job_service_call(&bg, "osint-service", "/indicator/mentions", &body, OSINT_MENTIONS_TIMEOUT).await {
+            Err(e) => Some(e.message),
+            Ok(v) => match mentions_skipped(&v) {
                 // Ни один источник не отработал: прежний результат не затираем.
                 Some(why) => Some(if v["errors"].as_array().is_some_and(|e| !e.is_empty()) {
                     v["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ")
                 } else {
                     format!("поиск не выполнялся: {why}")
                 }),
-                None => store_mentions(&bg.db, &k, &ph, &osint_result(&v), Some(who)).await.err().map(|e| e.message),
+                None => {let _guard=job_guard(&bg).await?;store_mentions(&bg.db, &k, &ph, &osint_result(&v), Some(who)).await.err().map(|e| e.message)},
             },
         };
         let mut jobs = mention_jobs().lock().unwrap();
-        match failure {
-            Some(why) => { jobs.insert(key, Some(why)); }
+        match &failure {
+            Some(why) => { jobs.insert(key.clone(), Some(why.clone())); }
             None => { jobs.remove(&key); }
         }
-    });
+        Ok(failure)
+    }.await;
+    if let Some(why)=failure_result?{return Err(ApiError::new(StatusCode::BAD_GATEWAY,"osint_failed",why));}
     ok(json!({ "success": true, "started": true, "osint": load_osint(&st.db, &kind, &phone).await? }))
 }
 
 pub(crate) async fn get_osint_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("osint.configure")?;
     let cfg = osint_settings(&st.db).await?;
     let url = service_url(&st, "osint-service").await;
     let health = match &url {
@@ -491,7 +508,7 @@ pub(crate) struct OsintSettingsIn {
 }
 
 pub(crate) async fn set_osint_settings(State(st): State<AppState>, user: AuthUser, ApiJson(p): ApiJson<OsintSettingsIn>) -> ApiResult {
-    user.require_admin()?;
+    user.require_permission("osint.configure")?;
     if p.daily_limit.is_some_and(|n| !(1..=500).contains(&n)) {
         return Err(ApiError::bad("Лимит в сутки: от 1 до 500"));
     }
@@ -519,3 +536,25 @@ pub(crate) async fn set_osint_settings(State(st): State<AppState>, user: AuthUse
     ok(json!({ "success": true }))
 }
 
+
+struct RunningMention(String);
+impl Drop for RunningMention{fn drop(&mut self){let mut jobs=mention_jobs().lock().unwrap();if matches!(jobs.get(&self.0),Some(None)){jobs.remove(&self.0);}}}
+async fn enqueue_osint(st:&AppState,user:&AuthUser,kind:&str,source_type:&str,source_value:&str,input:&OsintIn,headers:&HeaderMap)->ApiResult{
+    let incident:Option<i64>=sqlx::query_scalar(&format!("SELECT incident_id FROM indicators x WHERE type=$1 AND value=$2 AND {} ORDER BY incident_id LIMIT 1",user.indicator_filter("x"))).bind(source_type).bind(source_value).fetch_optional(&st.db).await?;
+    let id=incident.ok_or_else(||ApiError::not_found("Индикатор"))?;
+    let demo:bool=sqlx::query_scalar("SELECT COALESCE(u.email,'') LIKE '%@tip-demo.test' OR COALESCE(array_to_string(i.tags,','),'') ~* '(^|,)(load[^,]*|нагруз[^,]*|synthetic[^,]*|demo)(,|$)' OR i.title ~* '^(нагруз|load.?test|synthetic|демо)' FROM incidents i JOIN users u ON u.id=i.created_by WHERE i.id=$1").bind(id).fetch_one(&st.db).await?;
+    if demo{return Err(ApiError::bad("Демо- и нагрузочные индикаторы во внешние источники не отправляются"));}
+    let (target_type,target_value)=if kind=="osint_mentions"{osint_target(source_type,source_value).ok_or_else(||ApiError::bad("Нечего проверять"))?}else{("username".into(),normalize("username",&input.value).map_err(ApiError::bad)?)};
+    let mut input=serde_json::to_value(input).map_err(|_|ApiError::bad("Неверное задание"))?;
+    if kind=="osint_username"{input["value"]=json!(target_value);}
+    enqueue_job(st,user,kind,Some(id),json!({"input":input,"source_type":source_type,"source_value":source_value,"target_type":target_type,"target_value":target_value}),0,0,headers).await
+}
+pub(crate) async fn osint_check(st:State<AppState>,user:AuthUser,headers:HeaderMap,input:ApiJson<OsintIn>)->ApiResult{osint_check_now(st,user,headers,input).await}
+pub(crate) async fn username_check(st:State<AppState>,user:AuthUser,headers:HeaderMap,input:ApiJson<OsintIn>)->ApiResult{username_check_now(st,user,headers,input).await}
+
+
+pub(crate) async fn osint_diagnostics(State(st):State<AppState>,user:AuthUser)->ApiResult{
+ user.require_permission("osint.configure")?;
+ let result=call_service_within(&st,"osint-service","/diagnostics",&json!({}),Duration::from_secs(12)).await.ok_or_else(||ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"osint_diagnostics_unavailable","OSINT Service не ответил на диагностику"))?;
+ ok(result)
+}

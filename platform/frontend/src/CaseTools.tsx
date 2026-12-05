@@ -1,10 +1,8 @@
 // Ведение инцидента: следователь, приоритет, срок, теги, лента с комментариями, объединение дублей.
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { get } from './api';
-import type { Incident, Priority, StaffUser, TimelineEvent } from './types';
+import type { Incident, Priority, TimelineEvent } from './types';
 import { Panel, PriorityTag } from './ui';
 import { incidentPath } from './util';
 
@@ -15,7 +13,6 @@ export const isOverdue = (inc: { due_date: string | null; status: string }) =>
 
 export function CasePanel({ inc, staff, onPatch }: { inc: Incident; staff: boolean; onPatch: (body: object) => void }) {
   const { t } = useTranslation();
-  const people = useQuery({ queryKey: ['staff'], queryFn: () => get<{ staff: StaffUser[] }>('/staff'), enabled: staff });
   const [tags, setTags] = useState(inc.tags.join(', '));
   const saveTags = () => {
     const next = tags.split(',').map((x) => x.trim()).filter(Boolean);
@@ -38,14 +35,6 @@ export function CasePanel({ inc, staff, onPatch }: { inc: Incident; staff: boole
   return (
     <Panel title={t('cases.panel')} flush={false} right={isOverdue(inc) ? <span className="tag overdue">{t('cases.overdue')}</span> : undefined}>
       <div className="fields">
-        <div>
-          <label htmlFor="c-assignee">{t('cases.assignee')}</label>
-          <select id="c-assignee" value={inc.assignee?.id ?? ''} onChange={(e) => onPatch({ assignee_id: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">{t('cases.nobody')}</option>
-            {(people.data?.staff ?? (inc.assignee ? [{ id: inc.assignee.id, username: inc.assignee.username, role: 'investigator' as const }] : []))
-              .map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
-          </select>
-        </div>
         <div>
           <label htmlFor="c-priority">{t('cases.priority')}</label>
           <select id="c-priority" value={inc.priority} onChange={(e) => onPatch({ priority: e.target.value })}>

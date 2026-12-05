@@ -154,12 +154,12 @@ pub(crate) async fn event(c: &mut PgConnection, incident_id: i64, user_id: Optio
 }
 
 /// Уведомление пользователю. Самому себе о своих же действиях не шлём.
-pub(crate) async fn notify(c: &mut PgConnection, to: Option<i64>, actor: i64, text: &str, incident_id: Option<i64>) -> Result<(), ApiError> {
+pub(crate) async fn notify(c: &mut PgConnection, to: Option<i64>, actor: i64, text: &str, incident_id: Option<i64>,request_id:Option<i64>) -> Result<(), ApiError> {
     let Some(to) = to.filter(|u| *u != actor) else { return Ok(()) };
-    sqlx::query("INSERT INTO notifications (user_id, text, incident_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO notifications (user_id, text, incident_id,request_id) VALUES ($1, $2, $3,$4)")
         .bind(to)
         .bind(text)
-        .bind(incident_id)
+        .bind(incident_id).bind(request_id)
         .execute(&mut *c)
         .await?;
     Ok(())
